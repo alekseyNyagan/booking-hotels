@@ -8,6 +8,7 @@ import com.aleksey.booking.hotels.service.RoomService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -180,7 +181,7 @@ class RoomControllerTest extends BaseWebMvcTest{
 
         when(roomService.filterBy(any(RoomFilter.class))).thenReturn(paginationResponse);
 
-        mockMvc.perform(get("/api/room/roomPage")
+        mockMvc.perform(request(HttpMethod.QUERY, "/api/room/roomPage")
                         .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("ROLE_USER")))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(filter)))
