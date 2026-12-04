@@ -8,31 +8,24 @@ import com.aleksey.booking.hotels.client.PaymentClient;
 import com.aleksey.booking.hotels.exception.RoomsUnavailableException;
 import com.aleksey.booking.hotels.kafka.model.StatisticModel;
 import com.aleksey.booking.hotels.mapper.BookingMapper;
-import com.aleksey.booking.hotels.model.Booking;
-import com.aleksey.booking.hotels.model.Hotel;
-import com.aleksey.booking.hotels.model.Room;
-import com.aleksey.booking.hotels.model.UnavailableDate;
+import com.aleksey.booking.hotels.model.*;
 import com.aleksey.booking.hotels.model.enums.BookingStatus;
+import com.aleksey.booking.hotels.model.enums.OutboxStatus;
 import com.aleksey.booking.hotels.repository.BookingRepository;
+import com.aleksey.booking.hotels.repository.OutboxEventRepository;
 import com.aleksey.booking.hotels.repository.RoomRepository;
 import com.aleksey.booking.hotels.repository.projection.BookingProjection;
 import com.aleksey.booking.hotels.repository.projection.RoomProjection;
 import com.aleksey.booking.hotels.utils.DateConverter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.cloud.stream.function.StreamBridge;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.messaging.Message;
-import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -60,50 +53,50 @@ public class BookingServiceImpl implements BookingService {
 
     private final BookingMapper bookingMapper;
 
-    private final StreamBridge streamBridge;
-
     private final PaymentClient paymentClient;
 
-    private final PlatformTransactionManager transactionManager;
+    private final TransactionTemplate transactionTemplate;
+
+    private final ObjectMapper objectMapper;
+
+    private final OutboxEventRepository outboxEventRepository;
 
     @Override
-    @Transactional
     public BookingResponse createBooking(UpsertBookingRequest upsertBookingRequest, Jwt jwt) {
         LocalDate arrivalDate = DateConverter.fromStringDateToLocalDate(upsertBookingRequest.arrivalDate());
         LocalDate departureDate = DateConverter.fromStringDateToLocalDate(upsertBookingRequest.departureDate());
-        List<Room> rooms = roomRepository.findAllByIdIn(upsertBookingRequest.roomIds());
-
-        validateRoomsAvailability(rooms, arrivalDate, departureDate);
-
         UUID userId = UUID.fromString(jwt.getSubject());
-        Booking booking = prepareBooking(userId, rooms, arrivalDate, departureDate);
-        bookingRepository.save(booking);
 
-        var statisticMessage = buildStatisticMessage(booking, rooms, userId, arrivalDate, departureDate);
+         BookingContext context = transactionTemplate.execute(_ -> {
+            List<Room> rooms = roomRepository.findAllByIdIn(upsertBookingRequest.roomIds());
+            validateRoomsAvailability(rooms, arrivalDate, departureDate);
 
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                streamBridge.send(KAFKA_PRODUCER_BINDING, statisticMessage);
+            Booking booking = prepareBooking(userId, rooms, arrivalDate, departureDate);
+            bookingRepository.save(booking);
 
-                PaymentResponse payment = paymentClient.processPayment(booking.getId(), userId, statisticMessage.getPayload().totalCost());
+             long nights = ChronoUnit.DAYS.between(arrivalDate, departureDate);
+             BigDecimal totalCost = calculateTotalCost(rooms, nights);
 
-                if ("PENDING_PAYMENT_FALLBACK".equals(payment.status())) {
-                    log.warn("⚠️ Бронирование {} сохранено, но платеж завис. Оставляем в статусе PENDING_PAYMENT. Включится планировщик.", booking.getId());
-                } else if ("SUCCESS".equals(payment.status())) {
-                    TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
-                    transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-
-                    transactionTemplate.executeWithoutResult(_ -> bookingRepository.findById(booking.getId()).ifPresent(b -> {
-                        b.setStatus(BookingStatus.CONFIRMED);
-                        bookingRepository.save(b);
-                    }));
-                    log.info("✅ Бронирование {} успешно переведено в статус CONFIRMED!", booking.getId());
-                }
-            }
+            return new BookingContext(booking.getId(), bookingMapper.toDto(booking), totalCost);
         });
 
-        return bookingMapper.toDto(booking);
+        PaymentResponse payment = paymentClient.processPayment(context.bookingId(), userId, context.totalCost());
+
+        if ("PENDING_PAYMENT_FALLBACK".equals(payment.status())) {
+            log.warn("⚠️ Бронирование {} сохранено, но платеж завис. Оставляем в статусе PENDING_PAYMENT. Включится планировщик.", context.bookingId());
+        } else if ("SUCCESS".equals(payment.status())) {
+            transactionTemplate.executeWithoutResult(_ -> {
+                bookingRepository.findById(context.bookingId()).ifPresent(b -> {
+                    b.setStatus(BookingStatus.CONFIRMED);
+                    bookingRepository.save(b);
+                    StatisticModel statisticPayload = buildStatisticModel(b, userId, context.totalCost());
+                    saveOutboxEvent(b.getId(), statisticPayload);
+                });
+            });
+            log.info("✅ Бронирование {} успешно переведено в статус CONFIRMED!", context.bookingId());
+        }
+
+        return context.response();
     }
 
     @Override
@@ -150,17 +143,14 @@ public class BookingServiceImpl implements BookingService {
         }
     }
 
-    private Message<StatisticModel> buildStatisticMessage(Booking booking, List<Room> rooms,
-                                                          UUID userId, LocalDate arrivalDate, LocalDate departureDate) {
+    private StatisticModel buildStatisticModel(Booking booking, UUID userId, BigDecimal totalCost) {
+        List<Room> rooms = booking.getRooms();
         Hotel hotel = rooms.getFirst().getHotel();
+        LocalDate arrivalDate = booking.getArrivalDate();
+        LocalDate departureDate = booking.getDepartureDate();
         long nights = ChronoUnit.DAYS.between(arrivalDate, departureDate);
-        BigDecimal totalCost = rooms.stream()
-                .map(Room::getCost)
-                .map(BigDecimal::valueOf)
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .multiply(BigDecimal.valueOf(nights));
 
-        StatisticModel payload = new StatisticModel(
+        return new StatisticModel(
                 UUID.randomUUID(),
                 userId,
                 booking.getId(),
@@ -173,6 +163,27 @@ public class BookingServiceImpl implements BookingService {
                 (int) nights,
                 totalCost,
                 LocalDateTime.now().format(STATISTIC_DATETIME_FORMATTER));
-        return MessageBuilder.withPayload(payload).build();
     }
+
+    private BigDecimal calculateTotalCost(List<Room> rooms, long nights) {
+        return rooms.stream()
+                .map(Room::getCost)
+                .map(BigDecimal::valueOf)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .multiply(BigDecimal.valueOf(nights));
+    }
+
+    private void saveOutboxEvent(Long bookingId, Object payload) {
+        OutboxEvent event = OutboxEvent.builder()
+                .id(UUID.randomUUID())
+                .aggregateType("BOOKING")
+                .aggregateId(String.valueOf(bookingId))
+                .bindingName(KAFKA_PRODUCER_BINDING)
+                .payload(objectMapper.writeValueAsString(payload))
+                .status(OutboxStatus.NEW)
+                .build();
+        outboxEventRepository.save(event);
+    }
+
+    private record BookingContext(Long bookingId, BookingResponse response, BigDecimal totalCost) {}
 }
