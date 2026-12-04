@@ -8,36 +8,36 @@ import com.aleksey.booking.hotels.api.response.PaymentResponse;
 import com.aleksey.booking.hotels.client.PaymentClient;
 import com.aleksey.booking.hotels.exception.RoomsUnavailableException;
 import com.aleksey.booking.hotels.mapper.BookingMapper;
-import com.aleksey.booking.hotels.model.Booking;
-import com.aleksey.booking.hotels.model.Hotel;
-import com.aleksey.booking.hotels.model.Room;
-import com.aleksey.booking.hotels.model.UnavailableDate;
+import com.aleksey.booking.hotels.model.*;
+import com.aleksey.booking.hotels.model.enums.BookingStatus;
+import com.aleksey.booking.hotels.model.enums.OutboxStatus;
 import com.aleksey.booking.hotels.repository.BookingRepository;
+import com.aleksey.booking.hotels.repository.OutboxEventRepository;
 import com.aleksey.booking.hotels.repository.RoomRepository;
 import com.aleksey.booking.hotels.repository.projection.BookingProjection;
 import com.aleksey.booking.hotels.repository.projection.RoomProjection;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.cloud.stream.function.StreamBridge;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
-import org.springframework.messaging.Message;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDate;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
-import java.util.UUID;
+import java.util.*;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -55,9 +55,6 @@ class BookingServiceImplTest {
     private BookingMapper bookingMapper;
 
     @Mock
-    private StreamBridge streamBridge;
-
-    @Mock
     private Tracer tracer;
 
     @Mock
@@ -66,8 +63,31 @@ class BookingServiceImplTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
+    @Mock
+    private TransactionTemplate transactionTemplate;
+
+    @Mock
+    private OutboxEventRepository outboxEventRepository;
+
+    @Spy
+    private ObjectMapper objectMapper = new ObjectMapper();
+
     @InjectMocks
     private BookingServiceImpl bookingService;
+
+    @BeforeEach
+    void setUp() {
+        lenient().when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
+            TransactionCallback<?> callback = invocation.getArgument(0);
+            return callback.doInTransaction(mock(TransactionStatus.class));
+        });
+
+        lenient().doAnswer(invocation -> {
+            Consumer<TransactionStatus> action = invocation.getArgument(0);
+            action.accept(mock(TransactionStatus.class));
+            return null;
+        }).when(transactionTemplate).executeWithoutResult(any());
+    }
 
 
     /**
@@ -81,82 +101,93 @@ class BookingServiceImplTest {
      */
     @Test
     void successfulBookingCreationWithValidRequest() {
-        TransactionSynchronizationManager.initSynchronization();
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
 
-        try {
-            UUID userId = UUID.randomUUID();
-            Jwt jwt = mock(Jwt.class);
-            when(jwt.getSubject()).thenReturn(userId.toString());
-
-            UpsertBookingRequest request = new UpsertBookingRequest(
-                    "2023-10-01",
-                    "2023-10-05",
-                    List.of(1L, 2L)
+        UpsertBookingRequest request = new UpsertBookingRequest(
+                "2023-10-01",
+                "2023-10-05",
+                List.of(1L, 2L)
             );
 
-            Hotel hotel = new Hotel();
-            hotel.setId(1L);
-            hotel.setName("Test Hotel");
-            hotel.setCity("Test City");
+        Hotel hotel = new Hotel();
+        hotel.setId(1L);
+        hotel.setName("Test Hotel");
+        hotel.setCity("Test City");
 
-            Room room1 = new Room();
-            room1.setId(1L);
-            room1.setName("Room 1");
-            room1.setDescription("A cozy room");
-            room1.setNumber("101");
-            room1.setCost(100);
-            room1.setMaxCountOfPeople(2);
-            room1.setHotel(hotel);
-            room1.setUnavailableDates(new HashSet<>());
+        Room room1 = new Room();
+        room1.setId(1L);
+        room1.setName("Room 1");
+        room1.setDescription("A cozy room");
+        room1.setNumber("101");
+        room1.setCost(100);
+        room1.setMaxCountOfPeople(2);
+        room1.setHotel(hotel);
+        room1.setUnavailableDates(new HashSet<>());
 
-            Room room2 = new Room();
-            room2.setId(2L);
-            room2.setName("Room 2");
-            room2.setDescription("A spacious room");
-            room2.setNumber("102");
-            room2.setCost(150);
-            room2.setMaxCountOfPeople(3);
-            room2.setHotel(hotel);
-            room2.setUnavailableDates(new HashSet<>());
+        Room room2 = new Room();
+        room2.setId(2L);
+        room2.setName("Room 2");
+        room2.setDescription("A spacious room");
+        room2.setNumber("102");
+        room2.setCost(150);
+        room2.setMaxCountOfPeople(3);
+        room2.setHotel(hotel);
+        room2.setUnavailableDates(new HashSet<>());
 
-            when(roomRepository.findAllByIdIn(request.roomIds())).thenReturn(List.of(room1, room2));
+        when(roomRepository.findAllByIdIn(request.roomIds())).thenReturn(List.of(room1, room2));
 
-            Booking savedBooking = new Booking();
-            savedBooking.setId(1L);
-            when(bookingRepository.save(any(Booking.class))).thenReturn(savedBooking);
-            when(paymentClient.processPayment(any(), any(), any())).thenReturn(new PaymentResponse(UUID.randomUUID(), "SUCCESS"));
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(invocation -> {
+            Booking b = invocation.getArgument(0);
+            if (b.getId() == null) {
+                b.setId(1L);
+            }
+            return b;
+        });
 
-            BookingResponse bookingResponse = new BookingResponse(
-                    1L, LocalDate.parse("2023-10-01"),
-                    LocalDate.parse("2023-10-05"),
-                    List.of(new RoomProjection(1L, "Room 1", "A cozy room", "101", 100, 2, 1L, 1L),
-                            new RoomProjection(2L, "Room 2", "A spacious room", "102", 150, 3, 1L, 1L)),
-                    userId
-            );
-            when(bookingMapper.toDto(any(Booking.class))).thenReturn(bookingResponse);
+        Booking existingBooking = new Booking();
+        existingBooking.setId(1L);
+        existingBooking.setUserId(userId);
+        existingBooking.setArrivalDate(LocalDate.parse("2023-10-01"));
+        existingBooking.setDepartureDate(LocalDate.parse("2023-10-05"));
+        existingBooking.addRoom(room1);
+        existingBooking.addRoom(room2);
+        when(bookingRepository.findById(1L)).thenReturn(Optional.of(existingBooking));
 
-            BookingResponse result = bookingService.createBooking(request, jwt);
+        when(paymentClient.processPayment(any(), any(), any())).thenReturn(new PaymentResponse(UUID.randomUUID(), "SUCCESS"));
 
-            TransactionSynchronizationManager.getSynchronizations()
-                    .forEach(TransactionSynchronization::afterCommit);
+        BookingResponse bookingResponse = new BookingResponse(
+                1L, LocalDate.parse("2023-10-01"),
+                LocalDate.parse("2023-10-05"),
+                List.of(new RoomProjection(1L, "Room 1", "A cozy room", "101", 100, 2, 1L, 1L),
+                        new RoomProjection(2L, "Room 2", "A spacious room", "102", 150, 3, 1L, 1L)),
+                userId
+        );
+        when(bookingMapper.toDto(any(Booking.class))).thenReturn(bookingResponse);
 
-            assertNotNull(result);
-            assertEquals(1L, result.id());
+        BookingResponse result = bookingService.createBooking(request, jwt);
 
-            ArgumentCaptor<Booking> bookingArgumentCaptor = ArgumentCaptor.forClass(Booking.class);
-            verify(bookingRepository, times(1)).save(bookingArgumentCaptor.capture());
-            verify(streamBridge, times(1)).send(anyString(), any(Message.class));
+        assertNotNull(result);
+        assertEquals(1L, result.id());
 
-            Booking capturedBooking = bookingArgumentCaptor.getValue();
-            assertEquals(userId, capturedBooking.getUserId());
-            assertEquals(LocalDate.parse("2023-10-01"), capturedBooking.getArrivalDate());
-            assertEquals(LocalDate.parse("2023-10-05"), capturedBooking.getDepartureDate());
-            assertEquals(2, capturedBooking.getRooms().size());
-            assertTrue(capturedBooking.getRooms().getFirst().getUnavailableDates().stream()
-                    .anyMatch(d -> d.getDate().equals(LocalDate.parse("2023-10-01"))));
-        } finally {
-            TransactionSynchronizationManager.clear();
-        }
+        ArgumentCaptor<Booking> bookingCaptor = ArgumentCaptor.forClass(Booking.class);
+        verify(bookingRepository, times(2)).save(bookingCaptor.capture());
+
+        Booking firstSaved = bookingCaptor.getAllValues().getFirst();
+        assertEquals(userId, firstSaved.getUserId());
+        assertEquals(2, firstSaved.getRooms().size());
+        assertTrue(firstSaved.getRooms().getFirst().getUnavailableDates().stream()
+                .anyMatch(d -> d.getDate().equals(LocalDate.parse("2023-10-01"))));
+
+        Booking secondSaved = bookingCaptor.getAllValues().get(1);
+        assertEquals(BookingStatus.CONFIRMED, secondSaved.getStatus());
+
+        ArgumentCaptor<OutboxEvent> outboxCaptor = ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(outboxEventRepository, times(1)).save(outboxCaptor.capture());
+        assertEquals("BOOKING", outboxCaptor.getValue().getAggregateType());
+        assertEquals("1", outboxCaptor.getValue().getAggregateId());
+        assertEquals(OutboxStatus.NEW, outboxCaptor.getValue().getStatus());
     }
 
     /**
@@ -170,6 +201,7 @@ class BookingServiceImplTest {
     @Test
     void bookingCreationFailsDueToRoomUnavailability() {
         Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(UUID.randomUUID().toString());
         UpsertBookingRequest request = new UpsertBookingRequest("2023-12-01", "2023-12-05", List.of(1L, 2L));
         List<Room> unavailableRooms = List.of(new Room() {{
             setUnavailableDates(Set.of(new UnavailableDate(1L, LocalDate.parse("2023-12-02"))));

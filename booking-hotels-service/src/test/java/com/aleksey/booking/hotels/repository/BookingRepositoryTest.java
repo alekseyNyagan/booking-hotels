@@ -28,20 +28,9 @@ class BookingRepositoryTest extends BaseRepositoryTest {
     void shouldFindOnlyStuckPendingBookingsOlderThanThreshold() {
         LocalDateTime now = LocalDateTime.now();
 
-        Booking stuckBooking = new Booking();
-        stuckBooking.setStatus(BookingStatus.PENDING_PAYMENT);
-        stuckBooking.setCreatedAt(now.minusMinutes(15));
-        bookingRepository.save(stuckBooking);
-
-        Booking freshBooking = new Booking();
-        freshBooking.setStatus(BookingStatus.PENDING_PAYMENT);
-        freshBooking.setCreatedAt(now.minusMinutes(2));
-        bookingRepository.save(freshBooking);
-
-        Booking confirmedBooking = new Booking();
-        confirmedBooking.setStatus(BookingStatus.CONFIRMED);
-        confirmedBooking.setCreatedAt(now.minusMinutes(20));
-        bookingRepository.save(confirmedBooking);
+        Booking stuckBooking = saveBookingWithCreatedAt(BookingStatus.PENDING_PAYMENT, now.minusMinutes(15));
+        saveBookingWithCreatedAt(BookingStatus.PENDING_PAYMENT, now.minusMinutes(2));
+        saveBookingWithCreatedAt(BookingStatus.CONFIRMED, now.minusMinutes(20));
 
         LocalDateTime threshold = now.minusMinutes(10);
         List<Booking> result = bookingRepository.findAllByStatusAndCreatedAtBefore(BookingStatus.PENDING_PAYMENT, threshold);
@@ -63,5 +52,18 @@ class BookingRepositoryTest extends BaseRepositoryTest {
         BookingProjection targetProjection = projectionPage.getContent().getFirst();
         assertThat(targetProjection.id()).isEqualTo(booking.getId());
         assertThat(targetProjection.arrivalDate()).isEqualTo(booking.getArrivalDate());
+    }
+
+    private Booking saveBookingWithCreatedAt(BookingStatus status, LocalDateTime createdAt) {
+        Booking booking = new Booking();
+        booking.setStatus(status);
+        Booking saved = bookingRepository.saveAndFlush(booking);
+
+        jdbcClient.sql("UPDATE booking SET created_at = :createdAt WHERE id = :id")
+                .param("createdAt", createdAt)
+                .param("id", saved.getId())
+                .update();
+
+        return saved;
     }
 }

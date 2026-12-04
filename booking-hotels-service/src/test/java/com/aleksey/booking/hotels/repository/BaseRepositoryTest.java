@@ -1,9 +1,11 @@
 package com.aleksey.booking.hotels.repository;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.cache.CacheManager;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -23,4 +25,7 @@ public abstract class BaseRepositoryTest {
 
     @MockitoBean
     private CacheManager cacheManager;
+
+    @Autowired
+    protected JdbcClient jdbcClient;
 }
