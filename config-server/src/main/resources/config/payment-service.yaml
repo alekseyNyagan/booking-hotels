@@ -1,4 +1,8 @@
 spring:
+  data:
+    redis:
+      host: ${DATA_REDIS_HOST:localhost}
+      port: ${DATA_REDIS_PORT:6379}
   security:
     oauth2:
       resourceserver:

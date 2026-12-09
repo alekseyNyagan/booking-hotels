@@ -70,6 +70,7 @@ public class PaymentClientTest {
         mockServer.expect(requestTo("http://payment-service/api/payment/process"))
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-jwt-token"))
+                .andExpect(header("Idempotency-Key", "booking-42"))
                 .andExpect(content().contentType(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.bookingId").value(42))
                 .andExpect(jsonPath("$.userId").value(userId.toString()))

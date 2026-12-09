@@ -27,11 +27,13 @@ public class PaymentClient {
     @CircuitBreaker(name = "paymentService", fallbackMethod = "fallbackProcessPayment")
     @Retry(name = "paymentService")
     public PaymentResponse processPayment(Long bookingId, UUID userId, BigDecimal totalCost) {
-        log.info("Sending payment request for bookingId={} via RestClient", bookingId);
+        String idempotencyKey = "booking-" + bookingId;
+        log.info("Sending payment request for bookingId={} with Idempotency-Key={}", bookingId, idempotencyKey);
 
         return restClient.post()
                 .uri("/api/payment/process")
                 .contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", idempotencyKey)
                 .body(new PaymentRequest(bookingId, userId, totalCost))
                 .retrieve()
                 .body(PaymentResponse.class);
