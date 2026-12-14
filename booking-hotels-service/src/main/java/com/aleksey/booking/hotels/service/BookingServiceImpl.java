@@ -5,6 +5,7 @@ import com.aleksey.booking.hotels.api.response.BookingPaginationResponse;
 import com.aleksey.booking.hotels.api.response.BookingResponse;
 import com.aleksey.booking.hotels.api.response.PaymentResponse;
 import com.aleksey.booking.hotels.client.PaymentClient;
+import com.aleksey.booking.hotels.exception.BookingPaymentException;
 import com.aleksey.booking.hotels.exception.RoomsUnavailableException;
 import com.aleksey.booking.hotels.kafka.model.StatisticModel;
 import com.aleksey.booking.hotels.mapper.BookingMapper;
@@ -17,10 +18,12 @@ import com.aleksey.booking.hotels.repository.RoomRepository;
 import com.aleksey.booking.hotels.repository.projection.BookingProjection;
 import com.aleksey.booking.hotels.repository.projection.RoomProjection;
 import com.aleksey.booking.hotels.utils.DateConverter;
+import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,6 +49,7 @@ public class BookingServiceImpl implements BookingService {
     private static final String STATISTIC_DATETIME_FORMAT = "yyyy-MM-dd HH:mm:ss";
     private static final DateTimeFormatter STATISTIC_DATETIME_FORMATTER = DateTimeFormatter.ofPattern(STATISTIC_DATETIME_FORMAT);
     private static final String KAFKA_PRODUCER_BINDING = "producer-out-0";
+    private static final int RESERVATION_MINUTES = 15;
 
     private final BookingRepository bookingRepository;
 
@@ -67,36 +71,63 @@ public class BookingServiceImpl implements BookingService {
         LocalDate departureDate = DateConverter.fromStringDateToLocalDate(upsertBookingRequest.departureDate());
         UUID userId = UUID.fromString(jwt.getSubject());
 
-         BookingContext context = transactionTemplate.execute(_ -> {
+         return transactionTemplate.execute(_ -> {
             List<Room> rooms = roomRepository.findAllByIdIn(upsertBookingRequest.roomIds());
             validateRoomsAvailability(rooms, arrivalDate, departureDate);
 
             Booking booking = prepareBooking(userId, rooms, arrivalDate, departureDate);
             bookingRepository.save(booking);
 
-             long nights = ChronoUnit.DAYS.between(arrivalDate, departureDate);
-             BigDecimal totalCost = calculateTotalCost(rooms, nights);
+             log.info("⏳ Бронирование {} создано в статусе PENDING_PAYMENT. Оплата доступна до {}", booking.getId(), booking.getExpiresAt());
+             return bookingMapper.toDto(booking);
+        });
+    }
 
-            return new BookingContext(booking.getId(), bookingMapper.toDto(booking), totalCost);
+    @Override
+    public BookingResponse payForBooking(Long bookingId, Jwt jwt) {
+        UUID userId = UUID.fromString(jwt.getSubject());
+
+        BigDecimal totalCost = transactionTemplate.execute(_ -> {
+            Booking booking = bookingRepository.findById(bookingId)
+                    .orElseThrow(() -> new EntityNotFoundException("Бронирование с ID " + bookingId + " не найдено"));
+
+            if (!booking.getUserId().equals(userId)) {
+                throw new AccessDeniedException("Вы не можете оплатить чужое бронирование");
+            }
+            if (booking.getStatus() == BookingStatus.CONFIRMED) {
+                throw new BookingPaymentException("Бронирование уже оплачено");
+            }
+            if (booking.getStatus() == BookingStatus.CANCELLED) {
+                throw new BookingPaymentException("Бронирование было отменено");
+            }
+            if (booking.getExpiresAt() != null && booking.getExpiresAt().isBefore(LocalDateTime.now())) {
+                throw new BookingPaymentException("Время на оплату бронирования (15 минут) истекло");
+            }
+
+            long nights = ChronoUnit.DAYS.between(booking.getArrivalDate(), booking.getDepartureDate());
+            return calculateTotalCost(booking.getRooms(), nights);
         });
 
-        PaymentResponse payment = paymentClient.processPayment(context.bookingId(), userId, context.totalCost());
+        PaymentResponse payment = paymentClient.processPayment(bookingId, userId, totalCost);
 
-        if ("PENDING_PAYMENT_FALLBACK".equals(payment.status())) {
-            log.warn("⚠️ Бронирование {} сохранено, но платеж завис. Оставляем в статусе PENDING_PAYMENT. Включится планировщик.", context.bookingId());
-        } else if ("SUCCESS".equals(payment.status())) {
-            transactionTemplate.executeWithoutResult(_ -> {
-                bookingRepository.findById(context.bookingId()).ifPresent(b -> {
-                    b.setStatus(BookingStatus.CONFIRMED);
-                    bookingRepository.save(b);
-                    StatisticModel statisticPayload = buildStatisticModel(b, userId, context.totalCost());
-                    saveOutboxEvent(b.getId(), statisticPayload);
-                });
-            });
-            log.info("✅ Бронирование {} успешно переведено в статус CONFIRMED!", context.bookingId());
-        }
+        return transactionTemplate.execute(_ -> {
+            Booking booking = bookingRepository.findById(bookingId)
+                    .orElseThrow(() -> new EntityNotFoundException("Бронирование с ID " + bookingId + " не найдено"));
 
-        return context.response();
+            if ("PENDING_PAYMENT_FALLBACK".equals(payment.status())) {
+                log.warn("⚠️ Бронирование {}: платежный шлюз временно недоступен. Оставляем в статусе PENDING_PAYMENT.", bookingId);
+            } else if ("SUCCESS".equals(payment.status())) {
+                booking.setStatus(BookingStatus.CONFIRMED);
+                booking.setExpiresAt(null);
+                bookingRepository.save(booking);
+
+                StatisticModel statisticPayload = buildStatisticModel(booking, userId, totalCost);
+                saveOutboxEvent(booking.getId(), statisticPayload);
+                log.info("✅ Бронирование {} успешно оплачено и переведено в статус CONFIRMED!", bookingId);
+            }
+
+            return bookingMapper.toDto(booking);
+        });
     }
 
     @Override
@@ -127,6 +158,7 @@ public class BookingServiceImpl implements BookingService {
         booking.setArrivalDate(arrivalDate);
         booking.setDepartureDate(departureDate);
         booking.setUserId(userId);
+        booking.setExpiresAt(LocalDateTime.now().plusMinutes(RESERVATION_MINUTES));
 
         rooms.forEach(booking::addRoom);
 
@@ -184,6 +216,4 @@ public class BookingServiceImpl implements BookingService {
                 .build();
         outboxEventRepository.save(event);
     }
-
-    private record BookingContext(Long bookingId, BookingResponse response, BigDecimal totalCost) {}
 }

@@ -24,7 +24,10 @@ import java.util.UUID;
 @Entity
 @DynamicUpdate
 @EntityListeners(AuditingEntityListener.class)
-@Table(name = "booking")
+@Table(
+        name = "booking",
+        indexes = @Index(name = "idx_booking_status_expires_at", columnList = "status, expires_at")
+)
 public class Booking {
 
     @Id
@@ -52,6 +55,9 @@ public class Booking {
     @ToString.Exclude
     @BatchSize(size = 5)
     private List<Room> rooms = new ArrayList<>();
+
+    @Column(name = "expires_at")
+    private LocalDateTime expiresAt;
 
     public void addRoom(Room room) {
         this.rooms.add(room);

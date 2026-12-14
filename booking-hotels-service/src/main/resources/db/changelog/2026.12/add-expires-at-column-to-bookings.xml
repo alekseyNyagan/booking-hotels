@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                      http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-5.0.xsd"
+        objectQuotingStrategy="QUOTE_ONLY_RESERVED_WORDS">
+    <changeSet id="1796877094594-1" author="aleksey (generated)">
+        <addColumn tableName="booking">
+            <column name="expires_at" type="DATETIME"/>
+        </addColumn>
+        <sql>
+            UPDATE booking
+            SET expires_at = created_at + INTERVAL '15 minutes'
+            WHERE status = 'PENDING_PAYMENT' AND expires_at IS NULL;
+        </sql>
+    </changeSet>
+    <changeSet id="1796877094594-3" author="aleksey (generated)">
+        <createIndex indexName="idx_booking_status_expires_at" tableName="booking">
+            <column name="status"/>
+            <column name="expires_at"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

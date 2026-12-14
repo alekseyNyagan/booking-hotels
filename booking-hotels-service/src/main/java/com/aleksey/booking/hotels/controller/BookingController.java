@@ -49,4 +49,21 @@ public class BookingController {
             @Parameter(description = "Page number", required = true, example = "1") @RequestParam Integer pageNumber) {
         return ResponseEntity.ok(bookingService.getBookingPage(pageSize, pageNumber));
     }
+
+    @PostMapping("/{bookingId}/pay")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_USER')")
+    @Operation(summary = "Pay for an existing booking", description = "Processes payment for a pending booking within the 15-minute reservation window")
+    @ApiResponses(value = {
+            @ApiResponse(responseCode = "200", description = "Booking paid and confirmed", content = @Content(
+                    schema = @Schema(implementation = BookingResponse.class)
+            )),
+            @ApiResponse(responseCode = "400", description = "Booking expired or already paid"),
+            @ApiResponse(responseCode = "403", description = "User is not the owner of the booking"),
+            @ApiResponse(responseCode = "404", description = "Booking not found")
+    })
+    public ResponseEntity<BookingResponse> payForBooking(
+            @Parameter(description = "ID of the booking to pay for", required = true) @PathVariable Long bookingId,
+            @Parameter(description = "JWT token", required = true, hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(bookingService.payForBooking(bookingId, jwt));
+    }
 }

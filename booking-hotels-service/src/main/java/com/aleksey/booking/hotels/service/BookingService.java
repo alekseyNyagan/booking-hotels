@@ -10,4 +10,6 @@ public interface BookingService {
     BookingResponse createBooking(UpsertBookingRequest upsertBookingRequest, Jwt jwt);
 
     BookingPaginationResponse getBookingPage(Integer pageSize, Integer pageNumber);
+
+    BookingResponse payForBooking(Long bookingId, Jwt jwt);
 }
