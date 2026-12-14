@@ -17,4 +17,5 @@
     <include file="db/changelog/2024/08/drop-user-table-and-user-roles.xml"/>
     <include file="/db/changelog/2026/10/add-status-and-created-at-to-bookings.xml"/>
     <include file="db/changelog/2026.12/add-outbox-events-table.xml"/>
+    <include file="db/changelog/2026.12/add-expires-at-column-to-bookings.xml"/>
 </databaseChangeLog>
