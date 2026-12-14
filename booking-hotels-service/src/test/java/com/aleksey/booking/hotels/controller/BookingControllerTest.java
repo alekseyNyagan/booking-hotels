@@ -3,21 +3,26 @@ package com.aleksey.booking.hotels.controller;
 import com.aleksey.booking.hotels.api.request.UpsertBookingRequest;
 import com.aleksey.booking.hotels.api.response.BookingPaginationResponse;
 import com.aleksey.booking.hotels.api.response.BookingResponse;
+import com.aleksey.booking.hotels.exception.BookingPaymentException;
+import com.aleksey.booking.hotels.model.enums.BookingStatus;
 import com.aleksey.booking.hotels.service.BookingService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -45,18 +50,28 @@ class BookingControllerTest extends BaseWebMvcTest {
     @Test
     void successfullyCreateNewBookingWithValidData() throws Exception {
         UpsertBookingRequest request = new UpsertBookingRequest("2023-10-01", "2023-10-10", List.of(1L, 2L));
-        BookingResponse response = new BookingResponse(1L, LocalDate.parse("2023-10-01"), LocalDate.parse("2023-10-10"), List.of(), UUID.randomUUID());
+        LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(15);
+        BookingResponse response = new BookingResponse(
+                1L,
+                LocalDate.parse("2023-10-01"),
+                LocalDate.parse("2023-10-10"),
+                List.of(),
+                UUID.randomUUID(),
+                BookingStatus.PENDING_PAYMENT,
+                expiresAt);
 
         when(bookingService.createBooking(any(), any())).thenReturn(response);
 
         mockMvc.perform(post("/api/booking")
                         .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER")))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(new ObjectMapper().writeValueAsString(request)))
+                        .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value(1L))
                 .andExpect(jsonPath("$.arrivalDate").value("2023-10-01"))
-                .andExpect(jsonPath("$.departureDate").value("2023-10-10"));
+                .andExpect(jsonPath("$.departureDate").value("2023-10-10"))
+                .andExpect(jsonPath("$.status").value("PENDING_PAYMENT"))
+                .andExpect(jsonPath("$.expiresAt").isNotEmpty());
     }
 
     /**
@@ -91,9 +106,103 @@ class BookingControllerTest extends BaseWebMvcTest {
 
         mockMvc.perform(post("/api/booking")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(new ObjectMapper().writeValueAsString(request)))
+                        .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isUnauthorized());
     }
+
+    /**
+     * Given a user with the role of "USER" is authenticated<br>
+     * And the user has a valid pending booking within the 15-minute reservation window<br>
+     * When the user submits a payment request for the booking<br>
+     * Then the system should process the payment and confirm the booking<br>
+     * And the response status should be 200 OK with CONFIRMED status
+     */
+    @Test
+    void successfullyPayForPendingBooking() throws Exception {
+        BookingResponse response = new BookingResponse(
+                1L,
+                LocalDate.parse("2023-10-01"),
+                LocalDate.parse("2023-10-10"),
+                List.of(),
+                UUID.randomUUID(),
+                BookingStatus.CONFIRMED,
+                null
+        );
+
+        when(bookingService.payForBooking(eq(1L), any())).thenReturn(response);
+
+        mockMvc.perform(post("/api/booking/1/pay")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(1L))
+                .andExpect(jsonPath("$.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.expiresAt").doesNotExist());
+    }
+
+    /**
+     * Given a user with the role of "USER" is authenticated<br>
+     * And the booking reservation window has expired or the booking is already paid<br>
+     * When the user submits a payment request for the booking<br>
+     * Then the system should reject the payment<br>
+     * And the response status should be 400 Bad Request with an error message
+     */
+    @Test
+    void attemptToPayForExpiredOrInvalidBookingShouldReturn400() throws Exception {
+        when(bookingService.payForBooking(eq(1L), any()))
+                .thenThrow(new BookingPaymentException("Время на оплату бронирования (15 минут) истекло"));
+
+        mockMvc.perform(post("/api/booking/1/pay")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorMessage").value("Время на оплату бронирования (15 минут) истекло"));
+    }
+
+    /**
+     * Given a user with the role of "USER" is authenticated<br>
+     * And the booking belongs to another user<br>
+     * When the user attempts to pay for that booking<br>
+     * Then the system should reject the request<br>
+     * And the response status should be 403 Forbidden
+     */
+    @Test
+    void attemptToPayForAnotherUsersBookingShouldReturn403() throws Exception {
+        when(bookingService.payForBooking(eq(1L), any()))
+                .thenThrow(new AccessDeniedException("Вы не можете оплатить чужое бронирование"));
+
+        mockMvc.perform(post("/api/booking/1/pay")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorMessage").value("Вы не можете оплатить чужое бронирование"));
+    }
+
+    /**
+     * Given a user with the role of "USER" is authenticated<br>
+     * And the requested booking ID does not exist<br>
+     * When the user attempts to pay for the booking<br>
+     * Then the system should return 404 Not Found
+     */
+    @Test
+    void attemptToPayForNonExistentBookingShouldReturn404() throws Exception {
+        when(bookingService.payForBooking(eq(999L), any()))
+                .thenThrow(new EntityNotFoundException("Бронирование с ID 999 не найдено"));
+
+        mockMvc.perform(post("/api/booking/999/pay")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorMessage").value("Бронирование с ID 999 не найдено"));
+    }
+
+    /**
+     * Given an unauthenticated user (no JWT token provided)<br>
+     * When the user attempts to pay for a booking<br>
+     * Then the system should return 401 Unauthorized
+     */
+    @Test
+    void attemptToPayForBookingWithoutAuthenticationShouldReturn401() throws Exception {
+        mockMvc.perform(post("/api/booking/1/pay"))
+                .andExpect(status().isUnauthorized());
+    }
+
 
     /**
      * Given a user with the role of "ADMIN" is authenticated<br>
@@ -104,7 +213,16 @@ class BookingControllerTest extends BaseWebMvcTest {
      */
     @Test
     void retrievePageOfBookingsAsAdmin() throws Exception {
-        BookingPaginationResponse response = new BookingPaginationResponse(1L, List.of(new BookingResponse(1L, LocalDate.now(), LocalDate.now().plusDays(1), List.of(), UUID.randomUUID())));
+        BookingResponse bookingResponse = new BookingResponse(
+                1L,
+                LocalDate.now(),
+                LocalDate.now().plusDays(1),
+                List.of(),
+                UUID.randomUUID(),
+                BookingStatus.CONFIRMED,
+                null);
+
+        BookingPaginationResponse response = new BookingPaginationResponse(1L, List.of(bookingResponse));
 
         when(bookingService.getBookingPage(10, 1)).thenReturn(response);
 

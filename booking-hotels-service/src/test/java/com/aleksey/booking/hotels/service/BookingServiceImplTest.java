@@ -6,6 +6,7 @@ import com.aleksey.booking.hotels.api.response.BookingPaginationResponse;
 import com.aleksey.booking.hotels.api.response.BookingResponse;
 import com.aleksey.booking.hotels.api.response.PaymentResponse;
 import com.aleksey.booking.hotels.client.PaymentClient;
+import com.aleksey.booking.hotels.exception.BookingPaymentException;
 import com.aleksey.booking.hotels.exception.RoomsUnavailableException;
 import com.aleksey.booking.hotels.mapper.BookingMapper;
 import com.aleksey.booking.hotels.model.*;
@@ -28,6 +29,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
@@ -35,7 +37,9 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.Consumer;
 
@@ -95,9 +99,8 @@ class BookingServiceImplTest {
      * And a booking request with valid arrival and departure dates<br>
      * And a list of room IDs that are available for the requested dates<br>
      * When the user submits the booking request<br>
-     * Then the system should create a new booking<br>
-     * And the response should include the booking ID, arrival date, departure date, and room details<br>
-     * And the system should send a message to the statistics stream with booking details
+     * Then the system should create a new booking in PENDING_PAYMENT status with a 15-minute expiration timer<br>
+     * And the rooms should be marked as unavailable for the requested dates without calling payment service yet
      */
     @Test
     void successfulBookingCreationWithValidRequest() {
@@ -111,33 +114,11 @@ class BookingServiceImplTest {
                 List.of(1L, 2L)
             );
 
-        Hotel hotel = new Hotel();
-        hotel.setId(1L);
-        hotel.setName("Test Hotel");
-        hotel.setCity("Test City");
-
-        Room room1 = new Room();
-        room1.setId(1L);
-        room1.setName("Room 1");
-        room1.setDescription("A cozy room");
-        room1.setNumber("101");
-        room1.setCost(100);
-        room1.setMaxCountOfPeople(2);
-        room1.setHotel(hotel);
-        room1.setUnavailableDates(new HashSet<>());
-
-        Room room2 = new Room();
-        room2.setId(2L);
-        room2.setName("Room 2");
-        room2.setDescription("A spacious room");
-        room2.setNumber("102");
-        room2.setCost(150);
-        room2.setMaxCountOfPeople(3);
-        room2.setHotel(hotel);
-        room2.setUnavailableDates(new HashSet<>());
+        Hotel hotel = createHotel();
+        Room room1 = createRoom(1L, "Room 1", "A cozy room", "101", 100, 2, hotel);
+        Room room2 = createRoom(2L, "Room 2", "A spacious room", "102", 150, 3, hotel);
 
         when(roomRepository.findAllByIdIn(request.roomIds())).thenReturn(List.of(room1, room2));
-
         when(bookingRepository.save(any(Booking.class))).thenAnswer(invocation -> {
             Booking b = invocation.getArgument(0);
             if (b.getId() == null) {
@@ -146,23 +127,16 @@ class BookingServiceImplTest {
             return b;
         });
 
-        Booking existingBooking = new Booking();
-        existingBooking.setId(1L);
-        existingBooking.setUserId(userId);
-        existingBooking.setArrivalDate(LocalDate.parse("2023-10-01"));
-        existingBooking.setDepartureDate(LocalDate.parse("2023-10-05"));
-        existingBooking.addRoom(room1);
-        existingBooking.addRoom(room2);
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(existingBooking));
-
-        when(paymentClient.processPayment(any(), any(), any())).thenReturn(new PaymentResponse(UUID.randomUUID(), "SUCCESS"));
-
+        LocalDateTime expectedExpiresAt = LocalDateTime.now().plusMinutes(15);
         BookingResponse bookingResponse = new BookingResponse(
-                1L, LocalDate.parse("2023-10-01"),
+                1L,
+                LocalDate.parse("2023-10-01"),
                 LocalDate.parse("2023-10-05"),
                 List.of(new RoomProjection(1L, "Room 1", "A cozy room", "101", 100, 2, 1L, 1L),
                         new RoomProjection(2L, "Room 2", "A spacious room", "102", 150, 3, 1L, 1L)),
-                userId
+                userId,
+                BookingStatus.PENDING_PAYMENT,
+                expectedExpiresAt
         );
         when(bookingMapper.toDto(any(Booking.class))).thenReturn(bookingResponse);
 
@@ -170,24 +144,188 @@ class BookingServiceImplTest {
 
         assertNotNull(result);
         assertEquals(1L, result.id());
+        assertEquals(BookingStatus.PENDING_PAYMENT, result.status());
+        assertNotNull(result.expiresAt());
 
         ArgumentCaptor<Booking> bookingCaptor = ArgumentCaptor.forClass(Booking.class);
-        verify(bookingRepository, times(2)).save(bookingCaptor.capture());
+        verify(bookingRepository, times(1)).save(bookingCaptor.capture());
 
-        Booking firstSaved = bookingCaptor.getAllValues().getFirst();
-        assertEquals(userId, firstSaved.getUserId());
-        assertEquals(2, firstSaved.getRooms().size());
-        assertTrue(firstSaved.getRooms().getFirst().getUnavailableDates().stream()
+        Booking savedBooking = bookingCaptor.getValue();
+        assertEquals(userId, savedBooking.getUserId());
+        assertEquals(BookingStatus.PENDING_PAYMENT, savedBooking.getStatus());
+        assertNotNull(savedBooking.getExpiresAt());
+        assertTrue(savedBooking.getExpiresAt().isAfter(LocalDateTime.now().plusMinutes(14)));
+        assertEquals(2, savedBooking.getRooms().size());
+        assertTrue(savedBooking.getRooms().getFirst().getUnavailableDates().stream()
                 .anyMatch(d -> d.getDate().equals(LocalDate.parse("2023-10-01"))));
 
-        Booking secondSaved = bookingCaptor.getAllValues().get(1);
-        assertEquals(BookingStatus.CONFIRMED, secondSaved.getStatus());
+        verifyNoInteractions(paymentClient);
+        verifyNoInteractions(outboxEventRepository);
+    }
+
+    /**
+     * Given a user with a valid JWT token<br>
+     * And an existing pending booking owned by the user within the 15-minute reservation window<br>
+     * When the user initiates payment for the booking<br>
+     * Then the system should process the payment, confirm the booking, clear expiresAt, and save an OutboxEvent
+     */
+    @Test
+    void successfulPaymentForPendingBooking() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+
+        Hotel hotel = createHotel();
+        Room room1 = createRoom(1L, "Room 1", "A cozy room", "101", 100, 2, hotel);
+        Room room2 = createRoom(2L, "Room 2", "A spacious room", "102", 150, 3, hotel);
+
+        Booking pendingBooking = new Booking();
+        pendingBooking.setId(1L);
+        pendingBooking.setUserId(userId);
+        pendingBooking.setArrivalDate(LocalDate.parse("2023-10-01"));
+        pendingBooking.setDepartureDate(LocalDate.parse("2023-10-05"));
+        pendingBooking.setStatus(BookingStatus.PENDING_PAYMENT);
+        pendingBooking.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+        pendingBooking.addRoom(room1);
+        pendingBooking.addRoom(room2);
+
+        when(bookingRepository.findById(1L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentClient.processPayment(eq(1L), eq(userId), eq(BigDecimal.valueOf(1000))))
+                .thenReturn(new PaymentResponse(UUID.randomUUID(), "SUCCESS"));
+
+        BookingResponse confirmedResponse = new BookingResponse(
+                1L,
+                LocalDate.parse("2023-10-01"),
+                LocalDate.parse("2023-10-05"),
+                List.of(),
+                userId,
+                BookingStatus.CONFIRMED,
+                null
+        );
+        when(bookingMapper.toDto(pendingBooking)).thenReturn(confirmedResponse);
+
+        BookingResponse result = bookingService.payForBooking(1L, jwt);
+
+        assertNotNull(result);
+        assertEquals(BookingStatus.CONFIRMED, result.status());
+        assertNull(result.expiresAt());
+
+        ArgumentCaptor<Booking> bookingCaptor = ArgumentCaptor.forClass(Booking.class);
+        verify(bookingRepository, times(1)).save(bookingCaptor.capture());
+        assertEquals(BookingStatus.CONFIRMED, bookingCaptor.getValue().getStatus());
+        assertNull(bookingCaptor.getValue().getExpiresAt());
 
         ArgumentCaptor<OutboxEvent> outboxCaptor = ArgumentCaptor.forClass(OutboxEvent.class);
         verify(outboxEventRepository, times(1)).save(outboxCaptor.capture());
         assertEquals("BOOKING", outboxCaptor.getValue().getAggregateType());
         assertEquals("1", outboxCaptor.getValue().getAggregateId());
         assertEquals(OutboxStatus.NEW, outboxCaptor.getValue().getStatus());
+    }
+
+    /**
+     * Given a user with a valid JWT token<br>
+     * And a pending booking whose 15-minute reservation timer has expired
+     * When the user attempts to pay for the booking
+     * Then the system should throw a BookingPaymentException without calling payment service
+     */
+    @Test
+    void paymentFailsWhenBookingIsExpired() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+        Booking expiredBooking = new Booking();
+        expiredBooking.setId(1L);
+        expiredBooking.setUserId(userId);
+        expiredBooking.setStatus(BookingStatus.PENDING_PAYMENT);
+        expiredBooking.setExpiresAt(LocalDateTime.now().minusMinutes(1));
+        when(bookingRepository.findById(1L)).thenReturn(Optional.of(expiredBooking));
+        assertThrows(BookingPaymentException.class, () -> bookingService.payForBooking(1L, jwt));
+        verifyNoInteractions(paymentClient);
+        verifyNoInteractions(outboxEventRepository);
+    }
+
+    /**
+     * Given a user with a valid JWT token
+     * And a pending booking belonging to a different user
+     * When the user attempts to pay for the booking
+     * Then the system should throw an AccessDeniedException
+     */
+    @Test
+    void paymentFailsWhenBookingBelongsToAnotherUser() {
+        UUID currentUserId = UUID.randomUUID();
+        UUID ownerUserId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(currentUserId.toString());
+        Booking anotherUsersBooking = new Booking();
+        anotherUsersBooking.setId(1L);
+        anotherUsersBooking.setUserId(ownerUserId);
+        anotherUsersBooking.setStatus(BookingStatus.PENDING_PAYMENT);
+        anotherUsersBooking.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+        when(bookingRepository.findById(1L)).thenReturn(Optional.of(anotherUsersBooking));
+        assertThrows(AccessDeniedException.class, () -> bookingService.payForBooking(1L, jwt));
+        verifyNoInteractions(paymentClient);
+    }
+
+    /**
+     * Given a user with a valid JWT token
+     * And a booking that is already in CONFIRMED status
+     * When the user attempts to pay for the booking again
+     * Then the system should throw a BookingPaymentException
+     */
+    @Test
+    void paymentFailsWhenBookingAlreadyConfirmed() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+        Booking confirmedBooking = new Booking();
+        confirmedBooking.setId(1L);
+        confirmedBooking.setUserId(userId);
+        confirmedBooking.setStatus(BookingStatus.CONFIRMED);
+        when(bookingRepository.findById(1L)).thenReturn(Optional.of(confirmedBooking));
+        assertThrows(BookingPaymentException.class, () -> bookingService.payForBooking(1L, jwt));
+        verifyNoInteractions(paymentClient);
+    }
+
+    /**
+     * Given a user with a valid JWT token
+     * And the payment gateway returns PENDING_PAYMENT_FALLBACK
+     * When the user initiates payment for the booking
+     * Then the booking should remain in PENDING_PAYMENT status without creating an OutboxEvent
+     */
+    @Test
+    void paymentKeepsPendingStatusWhenGatewayReturnsFallback() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+        Hotel hotel = createHotel();
+        Room room = createRoom(1L, "Room 1", "A cozy room", "101", 100, 2, hotel);
+        LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(10);
+        Booking pendingBooking = new Booking();
+        pendingBooking.setId(1L);
+        pendingBooking.setUserId(userId);
+        pendingBooking.setArrivalDate(LocalDate.parse("2023-10-01"));
+        pendingBooking.setDepartureDate(LocalDate.parse("2023-10-03"));
+        pendingBooking.setStatus(BookingStatus.PENDING_PAYMENT);
+        pendingBooking.setExpiresAt(expiresAt);
+        pendingBooking.addRoom(room);
+        when(bookingRepository.findById(1L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentClient.processPayment(eq(1L), eq(userId), eq(BigDecimal.valueOf(200))))
+                .thenReturn(new PaymentResponse(null, "PENDING_PAYMENT_FALLBACK"));
+        BookingResponse fallbackResponse = new BookingResponse(
+                1L,
+                LocalDate.parse("2023-10-01"),
+                LocalDate.parse("2023-10-03"),
+                List.of(),
+                userId,
+                BookingStatus.PENDING_PAYMENT,
+                expiresAt
+        );
+        when(bookingMapper.toDto(pendingBooking)).thenReturn(fallbackResponse);
+        BookingResponse result = bookingService.payForBooking(1L, jwt);
+        assertEquals(BookingStatus.PENDING_PAYMENT, result.status());
+        assertEquals(expiresAt, result.expiresAt());
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(outboxEventRepository);
     }
 
     /**
@@ -224,12 +362,16 @@ class BookingServiceImplTest {
         int pageSize = 10;
         int pageNumber = 0;
         UUID userId = UUID.randomUUID();
+        LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(15);
 
         BookingProjection bookingProjection = new BookingProjection(
                 1L,
                 LocalDate.of(2025, 3, 1),
                 LocalDate.of(2025, 3, 2),
-                userId);
+                userId,
+                BookingStatus.PENDING_PAYMENT,
+                expiresAt
+        );
 
         RoomProjection roomProjection = new RoomProjection(
                 1L,
@@ -249,7 +391,9 @@ class BookingServiceImplTest {
                 LocalDate.of(2025, 3, 1),
                 LocalDate.of(2025, 3, 2),
                 roomProjections,
-                userId
+                userId,
+                BookingStatus.PENDING_PAYMENT,
+                expiresAt
         );
 
         Page<BookingProjection> bookingsPage = new PageImpl<>(List.of(bookingProjection), PageRequest.of(pageNumber, pageSize), 1);
@@ -263,4 +407,24 @@ class BookingServiceImplTest {
         assertEquals(expectedResponse, response);
     }
 
+    private Hotel createHotel() {
+        Hotel hotel = new Hotel();
+        hotel.setId(1L);
+        hotel.setName("Test Hotel");
+        hotel.setCity("Test City");
+        return hotel;
+    }
+
+    private Room createRoom(Long id, String name, String description, String number, int cost, int maxPeople, Hotel hotel) {
+        Room room = new Room();
+        room.setId(id);
+        room.setName(name);
+        room.setDescription(description);
+        room.setNumber(number);
+        room.setCost(cost);
+        room.setMaxCountOfPeople(maxPeople);
+        room.setHotel(hotel);
+        room.setUnavailableDates(new HashSet<>());
+        return room;
+    }
 }

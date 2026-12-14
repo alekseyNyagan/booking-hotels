@@ -25,18 +25,18 @@ class BookingRepositoryTest extends BaseRepositoryTest {
     }
 
     @Test
-    void shouldFindOnlyStuckPendingBookingsOlderThanThreshold() {
+    void shouldFindOnlyExpiredPendingBookings() {
         LocalDateTime now = LocalDateTime.now();
 
-        Booking stuckBooking = saveBookingWithCreatedAt(BookingStatus.PENDING_PAYMENT, now.minusMinutes(15));
-        saveBookingWithCreatedAt(BookingStatus.PENDING_PAYMENT, now.minusMinutes(2));
-        saveBookingWithCreatedAt(BookingStatus.CONFIRMED, now.minusMinutes(20));
+        Booking expiredBooking = saveBookingWithExpiresAt(BookingStatus.PENDING_PAYMENT, now.minusMinutes(1));
+        saveBookingWithExpiresAt(BookingStatus.PENDING_PAYMENT, now.plusMinutes(10));
+        saveBookingWithExpiresAt(BookingStatus.CONFIRMED, now.minusMinutes(5));
+        saveBookingWithExpiresAt(BookingStatus.CONFIRMED, null);
 
-        LocalDateTime threshold = now.minusMinutes(10);
-        List<Booking> result = bookingRepository.findAllByStatusAndCreatedAtBefore(BookingStatus.PENDING_PAYMENT, threshold);
+        List<Booking> result = bookingRepository.findAllByStatusAndExpiresAtBefore(BookingStatus.PENDING_PAYMENT, now);
 
         assertThat(result).hasSize(1);
-        assertThat(result.getFirst().getId()).isEqualTo(stuckBooking.getId());
+        assertThat(result.getFirst().getId()).isEqualTo(expiredBooking.getId());
     }
 
     @Test
@@ -54,16 +54,10 @@ class BookingRepositoryTest extends BaseRepositoryTest {
         assertThat(targetProjection.arrivalDate()).isEqualTo(booking.getArrivalDate());
     }
 
-    private Booking saveBookingWithCreatedAt(BookingStatus status, LocalDateTime createdAt) {
+    private Booking saveBookingWithExpiresAt(BookingStatus status, LocalDateTime expiresAt) {
         Booking booking = new Booking();
         booking.setStatus(status);
-        Booking saved = bookingRepository.saveAndFlush(booking);
-
-        jdbcClient.sql("UPDATE booking SET created_at = :createdAt WHERE id = :id")
-                .param("createdAt", createdAt)
-                .param("id", saved.getId())
-                .update();
-
-        return saved;
+        booking.setExpiresAt(expiresAt);
+        return bookingRepository.saveAndFlush(booking);
     }
 }
