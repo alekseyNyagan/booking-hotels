@@ -27,20 +27,18 @@ public class BookingPaymentScheduler {
     public void reconcilePendingPayments() {
         log.info("Запуск планировщика проверки консистентности распределенных транзакций...");
 
-        LocalDateTime thresholdTime = LocalDateTime.now().minusMinutes(10);
-
-        List<Booking> stuckBookings = bookingRepository.findAllByStatusAndCreatedAtBefore(
-                BookingStatus.PENDING_PAYMENT, thresholdTime
+        List<Booking> expiredBookings = bookingRepository.findAllByStatusAndExpiresAtBefore(
+                BookingStatus.PENDING_PAYMENT, LocalDateTime.now()
         );
 
-        if (stuckBookings.isEmpty()) {
+        if (expiredBookings.isEmpty()) {
             log.info("✅ Зависших бронирований не обнаружено. Система в полной консистентности.");
             return;
         }
 
-        log.warn("⚠️ Обнаружено {} зависших бронирований. Начинаем сверку с платежным сервисом...", stuckBookings.size());
+        log.warn("⚠️ Обнаружено {} зависших бронирований. Начинаем сверку с платежным сервисом...", expiredBookings.size());
 
-        for (Booking booking : stuckBookings) {
+        for (Booking booking : expiredBookings) {
             try {
                 log.info("❌ Платеж по брони {} не подтвержден шлюзом в отведенное время. Аннулируем бронирование.", booking.getId());
 

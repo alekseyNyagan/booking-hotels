@@ -2,6 +2,7 @@ package com.aleksey.booking.hotels.controller;
 
 import com.aleksey.booking.hotels.api.response.ErrorResponse;
 import com.aleksey.booking.hotels.exception.AlreadyExistsException;
+import com.aleksey.booking.hotels.exception.BookingPaymentException;
 import com.aleksey.booking.hotels.exception.RoomsUnavailableException;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.extern.slf4j.Slf4j;
@@ -66,5 +67,15 @@ public class ExceptionHandlerController {
                 .body(ErrorResponse.builder()
                         .errorMessage(message)
                         .build());
+    }
+
+    @ExceptionHandler(BookingPaymentException.class)
+    public ResponseEntity<ErrorResponse> handleBookingPaymentException(BookingPaymentException ex) {
+        return buildResponse(HttpStatus.BAD_REQUEST, ex);
+    }
+
+    @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)
+    public ResponseEntity<ErrorResponse> handleAccessDeniedException(org.springframework.security.access.AccessDeniedException ex) {
+        return buildResponse(HttpStatus.FORBIDDEN, ex);
     }
 }
