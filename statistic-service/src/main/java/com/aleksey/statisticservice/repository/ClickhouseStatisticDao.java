@@ -78,9 +78,8 @@ public class ClickhouseStatisticDao implements StatisticDao {
             SELECT user_id, count(DISTINCT booking_id) AS bookingsCount, sum(latest_cost) AS totalSpent
             FROM (
                 SELECT user_id, booking_id, argMax(total_cost, created_at) AS latest_cost
-                FROM booking_statistic
-                WHERE created_at BETWEEN :fromDateTime AND :toDateTime
-                GROUP_BY user_id, booking_id
+                FROM booking_statistics
+                GROUP BY user_id, booking_id
             )
             GROUP BY user_id
             ORDER BY bookingsCount DESC
@@ -99,9 +98,9 @@ public class ClickhouseStatisticDao implements StatisticDao {
             SELECT hotel_city, sum(latest_cost) AS totalRevenue
             FROM (
                 SELECT hotel_city, booking_id, argMax(total_cost, created_at) AS latest_cost
-                FROM booking_statistic
+                FROM booking_statistics
                 WHERE created_at BETWEEN :fromDateTime AND :toDateTime
-                GROUP_BY hotel_city, booking_id
+                GROUP BY hotel_city, booking_id
             )
             GROUP BY hotel_city
             ORDER BY totalRevenue DESC
@@ -120,9 +119,9 @@ public class ClickhouseStatisticDao implements StatisticDao {
             SELECT hotel_id, sum(latest_cost) AS totalRevenue
             FROM (
                 SELECT hotel_id, booking_id, argMax(total_cost, created_at) AS latest_cost
-                FROM booking-statistic
+                FROM booking_statistics
                 WHERE created_at BETWEEN :fromDateTime AND :toDateTime
-                GROUP_BY hotel_id, booking_id
+                GROUP BY hotel_id, booking_id
             )
             GROUP BY hotel_id
             ORDER BY totalRevenue DESC
@@ -150,9 +149,9 @@ public class ClickhouseStatisticDao implements StatisticDao {
                     user_id,
                     argMax(total_nights, created_at) AS latest_nights,
                     argMax(total_cost, created_at) AS latest_cost
-                FROM booking_statistic
+                FROM booking_statistics
                 WHERE created_at BETWEEN :fromDateTime AND :toDateTime
-                GROUP_BY booking_id, user_id
+                GROUP BY booking_id, user_id
             )
         """;
 

@@ -234,4 +234,92 @@ class BookingControllerTest extends BaseWebMvcTest {
                 .andExpect(status().isForbidden());
     }
 
+    /**
+     * Given a user with the role of "USER" is authenticated<br>
+     * And the user owns an active booking eligible for cancellation<br>
+     * When the user submits a cancellation request for the booking<br>
+     * Then the system should cancel the booking and return 200 OK with CANCELLED status
+     */
+    @Test
+    void successfullyCancelBooking() throws Exception {
+        BookingResponse response = new BookingResponse(
+                1L,
+                LocalDate.now().plusDays(5),
+                LocalDate.now().plusDays(8),
+                List.of(),
+                UUID.randomUUID(),
+                BookingStatus.CANCELLED,
+                null
+        );
+
+        when(bookingService.cancelBooking(eq(1L), any())).thenReturn(response);
+
+        mockMvc.perform(post("/api/booking/1/cancel")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(1L))
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
+    }
+
+    /**
+     * Given a user with the role of "USER" is authenticated<br>
+     * And the booking cannot be cancelled (already cancelled, past arrival date, or refund service failed)<br>
+     * When the user submits a cancellation request<br>
+     * Then the system should reject the request with 400 Bad Request
+     */
+    @Test
+    void attemptToCancelInvalidOrUnrefundableBookingShouldReturn400() throws Exception {
+        when(bookingService.cancelBooking(eq(1L), any()))
+                .thenThrow(new BookingPaymentException("Отмена невозможна в день заезда или после него"));
+
+        mockMvc.perform(post("/api/booking/1/cancel")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorMessage").value("Отмена невозможна в день заезда или после него"));
+    }
+
+    /**
+     * Given a user with the role of "USER" is authenticated<br>
+     * And the booking belongs to another user<br>
+     * When the user attempts to cancel that booking<br>
+     * Then the system should return 403 Forbidden
+     */
+    @Test
+    void attemptToCancelAnotherUsersBookingShouldReturn403() throws Exception {
+        when(bookingService.cancelBooking(eq(1L), any()))
+                .thenThrow(new AccessDeniedException("Вы не можете отменить чужое бронирование"));
+
+        mockMvc.perform(post("/api/booking/1/cancel")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorMessage").value("Вы не можете отменить чужое бронирование"));
+    }
+
+    /**
+     * Given a user with the role of "USER" is authenticated<br>
+     * And the requested booking ID does not exist<br>
+     * When the user attempts to cancel the booking<br>
+     * Then the system should return 404 Not Found
+     */
+    @Test
+    void attemptToCancelNonExistentBookingShouldReturn404() throws Exception {
+        when(bookingService.cancelBooking(eq(999L), any()))
+                .thenThrow(new EntityNotFoundException("Бронирование с ID 999 не найдено"));
+
+        mockMvc.perform(post("/api/booking/999/cancel")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorMessage").value("Бронирование с ID 999 не найдено"));
+    }
+
+    /**
+     * Given an unauthenticated user (no JWT token provided)<br>
+     * When the user attempts to cancel a booking<br>
+     * Then the system should return 401 Unauthorized
+     */
+    @Test
+    void attemptToCancelBookingWithoutAuthenticationShouldReturn401() throws Exception {
+        mockMvc.perform(post("/api/booking/1/cancel"))
+                .andExpect(status().isUnauthorized());
+    }
 }

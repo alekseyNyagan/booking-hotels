@@ -87,8 +87,8 @@ public class BookingServiceImpl implements BookingService {
     public BookingResponse payForBooking(Long bookingId, Jwt jwt) {
         UUID userId = UUID.fromString(jwt.getSubject());
 
-        BigDecimal totalCost = transactionTemplate.execute(_ -> {
-            Booking booking = bookingRepository.findById(bookingId)
+        PaymentInitContext initContext = transactionTemplate.execute(_ -> {
+            Booking booking = bookingRepository.findByIdForUpdate(bookingId)
                     .orElseThrow(() -> new EntityNotFoundException("Бронирование с ID " + bookingId + " не найдено"));
 
             if (!booking.getUserId().equals(userId)) {
@@ -105,29 +105,43 @@ public class BookingServiceImpl implements BookingService {
             }
 
             long nights = ChronoUnit.DAYS.between(booking.getArrivalDate(), booking.getDepartureDate());
-            return calculateTotalCost(booking.getRooms(), nights);
+            BigDecimal totalCost = calculateTotalCost(booking.getRooms(), nights);
+            return new PaymentInitContext(totalCost, bookingMapper.toDto(booking));
         });
 
-        PaymentResponse payment = paymentClient.processPayment(bookingId, userId, totalCost);
+        PaymentResponse payment = paymentClient.processPayment(bookingId, userId, initContext.totalCost());
 
-        return transactionTemplate.execute(_ -> {
-            Booking booking = bookingRepository.findById(bookingId)
+        if (!"SUCCESS".equals(payment.status())) {
+            log.warn("⚠️ Бронирование {}: платежный шлюз временно недоступен ({}). Оставляем в статусе PENDING_PAYMENT.",
+                    bookingId, payment.status());
+            return initContext.fallbackResponse();
+        }
+
+        PaymentCommitResult commitResult = transactionTemplate.execute(_ -> {
+            Booking booking = bookingRepository.findByIdForUpdate(bookingId)
                     .orElseThrow(() -> new EntityNotFoundException("Бронирование с ID " + bookingId + " не найдено"));
 
-            if ("PENDING_PAYMENT_FALLBACK".equals(payment.status())) {
-                log.warn("⚠️ Бронирование {}: платежный шлюз временно недоступен. Оставляем в статусе PENDING_PAYMENT.", bookingId);
-            } else if ("SUCCESS".equals(payment.status())) {
-                booking.setStatus(BookingStatus.CONFIRMED);
-                booking.setExpiresAt(null);
-                bookingRepository.save(booking);
-
-                StatisticModel statisticPayload = buildStatisticModel(booking, userId, totalCost);
-                saveOutboxEvent(booking.getId(), statisticPayload);
-                log.info("✅ Бронирование {} успешно оплачено и переведено в статус CONFIRMED!", bookingId);
+            if (booking.getStatus() == BookingStatus.CANCELLED) {
+                log.warn("🔄 Гонка состояний: бронирование {} было отменено во время обработки платежа! Запускаем компенсирующий возврат.", bookingId);
+                return new PaymentCommitResult(true, null);
             }
 
-            return bookingMapper.toDto(booking);
+            booking.setStatus(BookingStatus.CONFIRMED);
+            booking.setExpiresAt(null);
+            bookingRepository.save(booking);
+
+            StatisticModel statisticPayload = buildStatisticModel(booking, userId, initContext.totalCost());
+            saveOutboxEvent(booking.getId(), statisticPayload);
+            log.info("✅ Бронирование {} успешно оплачено и переведено в статус CONFIRMED!", bookingId);
+            return new PaymentCommitResult(false, bookingMapper.toDto(booking));
         });
+
+        if (commitResult.needRefund()) {
+            paymentClient.refundPayment(bookingId, userId, initContext.totalCost());
+            throw new BookingPaymentException("Бронирование было отменено во время проведения оплаты. Средства возвращены.");
+        }
+
+        return commitResult.response();
     }
 
     @Override
@@ -145,6 +159,78 @@ public class BookingServiceImpl implements BookingService {
                 booking,
                 roomsByBookingId.getOrDefault(booking.id(), List.of())
                 )).toList());
+    }
+
+    @Override
+    public BookingResponse cancelBooking(Long bookingId, Jwt jwt) {
+        UUID userId = UUID.fromString(jwt.getSubject());
+
+        CancelContext context = transactionTemplate.execute(_ -> {
+            Booking booking = bookingRepository.findByIdForUpdate(bookingId)
+                    .orElseThrow(() -> new EntityNotFoundException("Бронирование с ID " + bookingId + " не найдено"));
+
+            if (!booking.getUserId().equals(userId)) {
+                throw new AccessDeniedException("Вы не можете отменить чужое бронирование");
+            }
+            if (booking.getStatus() == BookingStatus.CANCELLED) {
+                throw new BookingPaymentException("Бронирование уже отменено");
+            }
+            if (!LocalDate.now().isBefore(booking.getArrivalDate())) {
+                throw new BookingPaymentException("Отмена невозможна в день заезда или после него");
+            }
+
+            if (booking.getStatus() == BookingStatus.PENDING_PAYMENT) {
+                List<Long> roomIds = booking.getRooms().stream().map(Room::getId).toList();
+                roomRepository.unlinkRoomDates(roomIds, booking.getArrivalDate(), booking.getDepartureDate());
+                booking.setStatus(BookingStatus.CANCELLED);
+                booking.setExpiresAt(null);
+                bookingRepository.save(booking);
+
+                log.info("🚫 Неоплаченное бронирование {} отменено пользователем, даты комнат освобождены.", bookingId);
+                return new CancelContext(false, BigDecimal.ZERO, bookingMapper.toDto(booking));
+            }
+
+            long nights = ChronoUnit.DAYS.between(booking.getArrivalDate(), booking.getDepartureDate());
+            BigDecimal totalCost = calculateTotalCost(booking.getRooms(), nights);
+            return new CancelContext(true, totalCost, null);
+        });
+
+        if (!context.requiresRefund()) {
+            return context.immediateResponse();
+        }
+
+        PaymentResponse refundResponse = paymentClient.refundPayment(bookingId, userId, context.totalCost());
+
+        if (!"REFUNDED".equals(refundResponse.status())) {
+            log.error("⚠️ Не удалось выполнить возврат средств для бронирования {}. Статус: {}", bookingId, refundResponse.status());
+            throw new BookingPaymentException("Сервис возврата платежей временно недоступен. Попробуйте отменить бронирование позже.");
+        }
+
+        return transactionTemplate.execute(_ -> {
+            Booking booking = bookingRepository.findByIdForUpdate(bookingId)
+                    .orElseThrow(() -> new EntityNotFoundException("Бронирование с ID " + bookingId + " не найдено"));
+
+            List<Long> roomIds = booking.getRooms().stream().map(Room::getId).toList();
+            roomRepository.unlinkRoomDates(roomIds, booking.getArrivalDate(), booking.getDepartureDate());
+
+            booking.setStatus(BookingStatus.CANCELLED);
+            bookingRepository.save(booking);
+
+            StatisticModel cancelStatisticPayload = buildStatisticModel(booking, userId, BigDecimal.ZERO);
+            saveOutboxEvent(booking.getId(), cancelStatisticPayload);
+
+            log.info("💸 Бронирование {} отменено, средства возвращены, компенсирующее событие сохранено в Outbox.", bookingId);
+            return bookingMapper.toDto(booking);
+        });
+    }
+
+    private record CancelContext(boolean requiresRefund, BigDecimal totalCost, BookingResponse immediateResponse) {
+    }
+
+    private record PaymentCommitResult(boolean needRefund, BookingResponse response) {
+    }
+
+    private record PaymentInitContext(BigDecimal totalCost, BookingResponse fallbackResponse) {
     }
 
     private Booking prepareBooking(UUID userId, List<Room> rooms, LocalDate arrivalDate, LocalDate departureDate) {

@@ -12,4 +12,6 @@ public interface BookingService {
     BookingPaginationResponse getBookingPage(Integer pageSize, Integer pageNumber);
 
     BookingResponse payForBooking(Long bookingId, Jwt jwt);
+
+    BookingResponse cancelBooking(Long bookingId, Jwt jwt);
 }

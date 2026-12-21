@@ -43,4 +43,24 @@ public class PaymentClient {
         log.error("💥 Fallback activated for bookingId={}. Reason: {}", bookingId, throwable.getMessage());
         return new PaymentResponse(null, "PENDING_PAYMENT_FALLBACK");
     }
+
+    @CircuitBreaker(name = "paymentService", fallbackMethod = "fallbackRefundPayment")
+    @Retry(name = "paymentService")
+    public PaymentResponse refundPayment(Long bookingId, UUID userId, BigDecimal amount) {
+        String idempotencyKey = "refund-" + bookingId;
+        log.info("Sending refund request for bookingId={} with Idempotency-Key={}", bookingId, idempotencyKey);
+
+        return restClient.post()
+                .uri("/api/payment/refund")
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", idempotencyKey)
+                .body(new PaymentRequest(bookingId, userId, amount))
+                .retrieve()
+                .body(PaymentResponse.class);
+    }
+
+    public PaymentResponse fallbackRefundPayment(Long bookingId, UUID userId, BigDecimal amount, Throwable throwable) {
+        log.error("💥 Refund fallback activated for bookingId={}. Reason: {}", bookingId, throwable.getMessage());
+        return new PaymentResponse(null, "REFUND_FALLBACK");
+    }
 }

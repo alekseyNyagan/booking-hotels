@@ -103,4 +103,57 @@ public class PaymentControllerTest {
 
         verify(valueOperations, never()).set(eq(redisKey), anyString(), any(Duration.class));
     }
+
+    @Test
+    void refund_ShouldReturnBadRequestWhenIdempotencyKeyIsMissing() throws Exception {
+        PaymentRequest request = new PaymentRequest(1L, UUID.randomUUID(), BigDecimal.valueOf(500));
+
+        mockMvc.perform(post("/api/payment/refund")
+                        .with(jwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(valueOperations);
+    }
+
+    @Test
+    void refund_ShouldReturnConflictWhenRequestIsAlreadyInProgress() throws Exception {
+        PaymentRequest request = new PaymentRequest(1L, UUID.randomUUID(), BigDecimal.valueOf(500));
+        String redisKey = "payment:idempotency:refund-1";
+
+        when(valueOperations.setIfAbsent(eq(redisKey), eq("IN_PROGRESS"), any(Duration.class)))
+                .thenReturn(false);
+        when(valueOperations.get(redisKey)).thenReturn("IN_PROGRESS");
+
+        mockMvc.perform(post("/api/payment/refund")
+                        .with(jwt())
+                        .header("Idempotency-Key", "refund-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void refund_ShouldReturnCachedResponseWhenIdempotencyKeyAlreadyProcessed() throws Exception {
+        PaymentRequest request = new PaymentRequest(1L, UUID.randomUUID(), BigDecimal.valueOf(500));
+        String redisKey = "payment:idempotency:refund-1";
+        UUID existingTransactionId = UUID.randomUUID();
+        String cachedJson = objectMapper.writeValueAsString(new PaymentResponse(existingTransactionId, "REFUNDED"));
+
+        when(valueOperations.setIfAbsent(eq(redisKey), eq("IN_PROGRESS"), any(Duration.class)))
+                .thenReturn(false);
+        when(valueOperations.get(redisKey)).thenReturn(cachedJson);
+
+        mockMvc.perform(post("/api/payment/refund")
+                        .with(jwt())
+                        .header("Idempotency-Key", "refund-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.transactionId").value(existingTransactionId.toString()))
+                .andExpect(jsonPath("$.status").value("REFUNDED"));
+
+        verify(valueOperations, never()).set(eq(redisKey), anyString(), any(Duration.class));
+    }
 }

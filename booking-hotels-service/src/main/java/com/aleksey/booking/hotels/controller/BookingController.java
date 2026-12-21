@@ -66,4 +66,21 @@ public class BookingController {
             @Parameter(description = "JWT token", required = true, hidden = true) @AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.ok(bookingService.payForBooking(bookingId, jwt));
     }
+
+    @PostMapping("/{bookingId}/cancel")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_USER')")
+    @Operation(summary = "Cancel a booking", description = "Cancels a pending or confirmed booking, releases rooms, and triggers a refund if already paid")
+    @ApiResponses(value = {
+            @ApiResponse(responseCode = "200", description = "Booking cancelled successfully", content = @Content(
+                    schema = @Schema(implementation = BookingResponse.class)
+            )),
+            @ApiResponse(responseCode = "400", description = "Booking already cancelled, past arrival date, or refund failed"),
+            @ApiResponse(responseCode = "403", description = "User is not the owner of the booking"),
+            @ApiResponse(responseCode = "404", description = "Booking not found")
+    })
+    public ResponseEntity<BookingResponse> cancelBooking(
+            @Parameter(description = "ID of the booking to cancel", required = true) @PathVariable Long bookingId,
+            @Parameter(description = "JWT token", required = true, hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(bookingService.cancelBooking(bookingId, jwt));
+    }
 }
