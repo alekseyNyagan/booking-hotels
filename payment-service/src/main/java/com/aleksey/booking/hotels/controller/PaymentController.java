@@ -32,6 +32,19 @@ public class PaymentController {
     public ResponseEntity<PaymentResponse> processPayment(
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestBody PaymentRequest request) throws InterruptedException, JsonProcessingException {
+        return executeIdempotentOperation(idempotencyKey, "SUCCESS");
+    }
+
+    @PostMapping("/refund")
+    public ResponseEntity<PaymentResponse> refundPayment(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody PaymentRequest request) throws InterruptedException, JsonProcessingException {
+        return executeIdempotentOperation(idempotencyKey, "REFUNDED");
+    }
+
+    private ResponseEntity<PaymentResponse> executeIdempotentOperation(
+            String idempotencyKey,
+            String targetStatus) throws InterruptedException, JsonProcessingException {
 
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             return ResponseEntity.badRequest().build();
@@ -44,12 +57,12 @@ public class PaymentController {
             String existingValue = redisTemplate.opsForValue().get(redisKey);
 
             if (IN_PROGRESS.equals(existingValue)) {
-                log.warn("⏳ Concurrent payment request for Idempotency-Key={} is still in progress", idempotencyKey);
+                log.warn("⏳ Concurrent operation for Idempotency-Key={} is still in progress", idempotencyKey);
                 return ResponseEntity.status(HttpStatus.CONFLICT).build();
             }
 
             if (existingValue != null) {
-                log.info("♻️ Duplicate payment request detected for Idempotency-Key={}. Returning cached response from Redis.", idempotencyKey);
+                log.info("♻️ Duplicate request detected for Idempotency-Key={}. Returning cached response from Redis.", idempotencyKey);
                 PaymentResponse cachedResponse = objectMapper.readValue(existingValue, PaymentResponse.class);
                 return ResponseEntity.ok(cachedResponse);
             }
@@ -67,10 +80,11 @@ public class PaymentController {
                 return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
             }
 
-            PaymentResponse response = new PaymentResponse(UUID.randomUUID(), "SUCCESS");
+            PaymentResponse response = new PaymentResponse(UUID.randomUUID(), targetStatus);
             redisTemplate.opsForValue().set(redisKey, objectMapper.writeValueAsString(response), RESULT_TTL);
 
-            log.info("✅ Payment processed for Idempotency-Key={}, transactionId={}", idempotencyKey, response.transactionId());
+            log.info("✅ Operation [{}] completed for Idempotency-Key={}, transactionId={}",
+                    targetStatus, idempotencyKey, response.transactionId());
 
             return ResponseEntity.ok(response);
         } catch (Exception e) {
