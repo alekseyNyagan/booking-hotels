@@ -189,7 +189,7 @@ class BookingServiceImplTest {
         pendingBooking.addRoom(room1);
         pendingBooking.addRoom(room2);
 
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(pendingBooking));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(pendingBooking));
         when(paymentClient.processPayment(eq(1L), eq(userId), eq(BigDecimal.valueOf(1000))))
                 .thenReturn(new PaymentResponse(UUID.randomUUID(), "SUCCESS"));
 
@@ -238,7 +238,7 @@ class BookingServiceImplTest {
         expiredBooking.setUserId(userId);
         expiredBooking.setStatus(BookingStatus.PENDING_PAYMENT);
         expiredBooking.setExpiresAt(LocalDateTime.now().minusMinutes(1));
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(expiredBooking));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(expiredBooking));
         assertThrows(BookingPaymentException.class, () -> bookingService.payForBooking(1L, jwt));
         verifyNoInteractions(paymentClient);
         verifyNoInteractions(outboxEventRepository);
@@ -261,7 +261,7 @@ class BookingServiceImplTest {
         anotherUsersBooking.setUserId(ownerUserId);
         anotherUsersBooking.setStatus(BookingStatus.PENDING_PAYMENT);
         anotherUsersBooking.setExpiresAt(LocalDateTime.now().plusMinutes(10));
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(anotherUsersBooking));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(anotherUsersBooking));
         assertThrows(AccessDeniedException.class, () -> bookingService.payForBooking(1L, jwt));
         verifyNoInteractions(paymentClient);
     }
@@ -281,7 +281,7 @@ class BookingServiceImplTest {
         confirmedBooking.setId(1L);
         confirmedBooking.setUserId(userId);
         confirmedBooking.setStatus(BookingStatus.CONFIRMED);
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(confirmedBooking));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(confirmedBooking));
         assertThrows(BookingPaymentException.class, () -> bookingService.payForBooking(1L, jwt));
         verifyNoInteractions(paymentClient);
     }
@@ -308,7 +308,7 @@ class BookingServiceImplTest {
         pendingBooking.setStatus(BookingStatus.PENDING_PAYMENT);
         pendingBooking.setExpiresAt(expiresAt);
         pendingBooking.addRoom(room);
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(pendingBooking));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(pendingBooking));
         when(paymentClient.processPayment(eq(1L), eq(userId), eq(BigDecimal.valueOf(200))))
                 .thenReturn(new PaymentResponse(null, "PENDING_PAYMENT_FALLBACK"));
         BookingResponse fallbackResponse = new BookingResponse(
@@ -405,6 +405,189 @@ class BookingServiceImplTest {
         BookingPaginationResponse response = bookingService.getBookingPage(pageSize, pageNumber);
 
         assertEquals(expectedResponse, response);
+    }
+
+    @Test
+    void cancelBooking_WhenPendingPayment_ShouldCancelWithoutRefundOrOutbox() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+
+        Hotel hotel = createHotel();
+        Room room = createRoom(1L, "Room 1", "Desc", "101", 100, 2, hotel);
+
+        Booking booking = new Booking();
+        booking.setId(1L);
+        booking.setUserId(userId);
+        booking.setArrivalDate(LocalDate.now().plusDays(5));
+        booking.setDepartureDate(LocalDate.now().plusDays(8));
+        booking.setStatus(BookingStatus.PENDING_PAYMENT);
+        booking.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+        booking.addRoom(room);
+
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+        when(bookingMapper.toDto(booking)).thenReturn(
+                new BookingResponse(1L, booking.getArrivalDate(), booking.getDepartureDate(), List.of(), userId, BookingStatus.CANCELLED, null)
+        );
+
+        BookingResponse result = bookingService.cancelBooking(1L, jwt);
+
+        assertEquals(BookingStatus.CANCELLED, result.status());
+        assertEquals(BookingStatus.CANCELLED, booking.getStatus());
+        assertNull(booking.getExpiresAt());
+        verify(roomRepository).unlinkRoomDates(List.of(1L), booking.getArrivalDate(), booking.getDepartureDate());
+        verify(bookingRepository).save(booking);
+        verifyNoInteractions(paymentClient);
+        verifyNoInteractions(outboxEventRepository);
+    }
+
+    /**
+     * Given a user with a valid JWT token<br>
+     * And a confirmed booking before arrival date<br>
+     * When the user cancels the booking and refund succeeds<br>
+     * Then the system should refund payment, unlink room dates, set status to CANCELLED, and save compensating OutboxEvent with zero cost
+     */
+    @Test
+    void cancelBooking_WhenConfirmedAndRefundSucceeds_ShouldRefundUnlinkAndSaveCompensatingOutbox() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+
+        Hotel hotel = createHotel();
+        Room room = createRoom(1L, "Room 1", "Desc", "101", 200, 2, hotel);
+
+        Booking booking = new Booking();
+        booking.setId(1L);
+        booking.setUserId(userId);
+        booking.setArrivalDate(LocalDate.now().plusDays(5));
+        booking.setDepartureDate(LocalDate.now().plusDays(7)); // 2 ночи * 200 = 400
+        booking.setStatus(BookingStatus.CONFIRMED);
+        booking.addRoom(room);
+
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+        when(paymentClient.refundPayment(eq(1L), eq(userId), eq(BigDecimal.valueOf(400))))
+                .thenReturn(new PaymentResponse(UUID.randomUUID(), "REFUNDED"));
+        when(bookingMapper.toDto(booking)).thenReturn(
+                new BookingResponse(1L, booking.getArrivalDate(), booking.getDepartureDate(), List.of(), userId, BookingStatus.CANCELLED, null)
+        );
+
+        BookingResponse result = bookingService.cancelBooking(1L, jwt);
+
+        assertEquals(BookingStatus.CANCELLED, result.status());
+        verify(paymentClient).refundPayment(1L, userId, BigDecimal.valueOf(400));
+        verify(roomRepository).unlinkRoomDates(List.of(1L), booking.getArrivalDate(), booking.getDepartureDate());
+        verify(bookingRepository).save(booking);
+
+        ArgumentCaptor<OutboxEvent> outboxCaptor = ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(outboxEventRepository).save(outboxCaptor.capture());
+        assertEquals("1", outboxCaptor.getValue().getAggregateId());
+        assertEquals(OutboxStatus.NEW, outboxCaptor.getValue().getStatus());
+        assertTrue(outboxCaptor.getValue().getPayload().contains("\"totalCost\":0"));
+    }
+
+    /**
+     * Given a user with a valid JWT token<br>
+     * And a confirmed booking<br>
+     * When the payment service returns REFUND_FALLBACK<br>
+     * Then the system should throw BookingPaymentException and keep booking CONFIRMED without unlinking rooms
+     */
+    @Test
+    void cancelBooking_WhenRefundFails_ShouldKeepConfirmedAndThrowException() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+
+        Hotel hotel = createHotel();
+        Room room = createRoom(1L, "Room 1", "Desc", "101", 200, 2, hotel);
+
+        Booking booking = new Booking();
+        booking.setId(1L);
+        booking.setUserId(userId);
+        booking.setArrivalDate(LocalDate.now().plusDays(5));
+        booking.setDepartureDate(LocalDate.now().plusDays(7));
+        booking.setStatus(BookingStatus.CONFIRMED);
+        booking.addRoom(room);
+
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+        when(paymentClient.refundPayment(eq(1L), eq(userId), eq(BigDecimal.valueOf(400))))
+                .thenReturn(new PaymentResponse(null, "REFUND_FALLBACK"));
+
+        assertThrows(BookingPaymentException.class, () -> bookingService.cancelBooking(1L, jwt));
+
+        assertEquals(BookingStatus.CONFIRMED, booking.getStatus());
+        verifyNoInteractions(roomRepository);
+        verifyNoInteractions(outboxEventRepository);
+    }
+
+    /**
+     * Given a user with a valid JWT token<br>
+     * And a booking whose arrival date is today or in the past<br>
+     * When the user attempts to cancel the booking<br>
+     * Then the system should throw BookingPaymentException
+     */
+    @Test
+    void cancelBooking_WhenArrivalDateIsTodayOrPast_ShouldThrowException() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+
+        Booking booking = new Booking();
+        booking.setId(1L);
+        booking.setUserId(userId);
+        booking.setArrivalDate(LocalDate.now());
+        booking.setDepartureDate(LocalDate.now().plusDays(2));
+        booking.setStatus(BookingStatus.CONFIRMED);
+
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+
+        assertThrows(BookingPaymentException.class, () -> bookingService.cancelBooking(1L, jwt));
+        verifyNoInteractions(paymentClient);
+    }
+
+    /**
+     * Given a payment request is in progress<br>
+     * And the booking gets cancelled concurrently before payment response arrives<br>
+     * When payment succeeds<br>
+     * Then the system should trigger a compensating refund and throw BookingPaymentException without confirming the booking
+     */
+    @Test
+    void payForBooking_WhenCancelledConcurrentlyDuringPayment_ShouldTriggerCompensatingRefund() {
+        UUID userId = UUID.randomUUID();
+        Jwt jwt = mock(Jwt.class);
+        when(jwt.getSubject()).thenReturn(userId.toString());
+
+        Hotel hotel = createHotel();
+        Room room = createRoom(1L, "Room 1", "Desc", "101", 300, 2, hotel);
+
+        Booking pendingState = new Booking();
+        pendingState.setId(1L);
+        pendingState.setUserId(userId);
+        pendingState.setArrivalDate(LocalDate.now().plusDays(2));
+        pendingState.setDepartureDate(LocalDate.now().plusDays(4)); // 2 * 300 = 600
+        pendingState.setStatus(BookingStatus.PENDING_PAYMENT);
+        pendingState.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+        pendingState.addRoom(room);
+
+        Booking cancelledState = new Booking();
+        cancelledState.setId(1L);
+        cancelledState.setUserId(userId);
+        cancelledState.setStatus(BookingStatus.CANCELLED);
+
+        // Первый вызов (проверка до оплаты) видит PENDING_PAYMENT, второй (после оплаты) видит CANCELLED
+        when(bookingRepository.findByIdForUpdate(1L))
+                .thenReturn(Optional.of(pendingState))
+                .thenReturn(Optional.of(cancelledState));
+
+        when(paymentClient.processPayment(eq(1L), eq(userId), eq(BigDecimal.valueOf(600))))
+                .thenReturn(new PaymentResponse(UUID.randomUUID(), "SUCCESS"));
+        when(paymentClient.refundPayment(eq(1L), eq(userId), eq(BigDecimal.valueOf(600))))
+                .thenReturn(new PaymentResponse(UUID.randomUUID(), "REFUNDED"));
+
+        assertThrows(BookingPaymentException.class, () -> bookingService.payForBooking(1L, jwt));
+
+        verify(paymentClient).refundPayment(1L, userId, BigDecimal.valueOf(600));
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(outboxEventRepository);
     }
 
     private Hotel createHotel() {
