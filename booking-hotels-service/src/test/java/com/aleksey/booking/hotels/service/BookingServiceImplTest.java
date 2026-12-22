@@ -108,11 +108,10 @@ class BookingServiceImplTest {
         Jwt jwt = mock(Jwt.class);
         when(jwt.getSubject()).thenReturn(userId.toString());
 
-        UpsertBookingRequest request = new UpsertBookingRequest(
-                "2023-10-01",
-                "2023-10-05",
-                List.of(1L, 2L)
-            );
+        LocalDate arrival = LocalDate.now().plusDays(10);
+        LocalDate departure = LocalDate.now().plusDays(14);
+
+        UpsertBookingRequest request = new UpsertBookingRequest(arrival, departure, List.of(1L, 2L));
 
         Hotel hotel = createHotel();
         Room room1 = createRoom(1L, "Room 1", "A cozy room", "101", 100, 2, hotel);
@@ -130,8 +129,8 @@ class BookingServiceImplTest {
         LocalDateTime expectedExpiresAt = LocalDateTime.now().plusMinutes(15);
         BookingResponse bookingResponse = new BookingResponse(
                 1L,
-                LocalDate.parse("2023-10-01"),
-                LocalDate.parse("2023-10-05"),
+                arrival,
+                departure,
                 List.of(new RoomProjection(1L, "Room 1", "A cozy room", "101", 100, 2, 1L, 1L),
                         new RoomProjection(2L, "Room 2", "A spacious room", "102", 150, 3, 1L, 1L)),
                 userId,
@@ -157,7 +156,7 @@ class BookingServiceImplTest {
         assertTrue(savedBooking.getExpiresAt().isAfter(LocalDateTime.now().plusMinutes(14)));
         assertEquals(2, savedBooking.getRooms().size());
         assertTrue(savedBooking.getRooms().getFirst().getUnavailableDates().stream()
-                .anyMatch(d -> d.getDate().equals(LocalDate.parse("2023-10-01"))));
+                .anyMatch(d -> d.getDate().equals(arrival)));
 
         verifyNoInteractions(paymentClient);
         verifyNoInteractions(outboxEventRepository);
@@ -340,12 +339,15 @@ class BookingServiceImplTest {
     void bookingCreationFailsDueToRoomUnavailability() {
         Jwt jwt = mock(Jwt.class);
         when(jwt.getSubject()).thenReturn(UUID.randomUUID().toString());
-        UpsertBookingRequest request = new UpsertBookingRequest("2023-12-01", "2023-12-05", List.of(1L, 2L));
-        List<Room> unavailableRooms = List.of(new Room() {{
-            setUnavailableDates(Set.of(new UnavailableDate(1L, LocalDate.parse("2023-12-02"))));
-        }});
+        LocalDate arrival = LocalDate.now().plusDays(10);
+        LocalDate departure = LocalDate.now().plusDays(14);
+        UpsertBookingRequest request = new UpsertBookingRequest(arrival, departure, List.of(1L, 2L));
 
-        when(roomRepository.findAllByIdIn(request.roomIds())).thenReturn(unavailableRooms);
+        Room room = new Room();
+        room.setId(1L);
+        room.setUnavailableDates(new HashSet<>(Set.of(new UnavailableDate(1L, arrival.plusDays(1)))));
+
+        when(roomRepository.findAllByIdIn(request.roomIds())).thenReturn(List.of(room));
 
         assertThrows(RoomsUnavailableException.class, () -> bookingService.createBooking(request, jwt));
     }
@@ -588,6 +590,29 @@ class BookingServiceImplTest {
         verify(paymentClient).refundPayment(1L, userId, BigDecimal.valueOf(600));
         verify(bookingRepository, never()).save(any());
         verifyNoInteractions(outboxEventRepository);
+    }
+
+    @Test
+    void bookingCreationFailsWhenArrivalDateIsInPast() {
+        Jwt jwt = mock(Jwt.class);
+        UpsertBookingRequest request = new UpsertBookingRequest(
+                LocalDate.now().minusDays(1),
+                LocalDate.now().plusDays(3),
+                List.of(1L)
+        );
+
+        assertThrows(BookingPaymentException.class, () -> bookingService.createBooking(request, jwt));
+        verifyNoInteractions(roomRepository, bookingRepository);
+    }
+
+    @Test
+    void bookingCreationFailsWhenDepartureDateIsNotAfterArrivalDate() {
+        Jwt jwt = mock(Jwt.class);
+        LocalDate arrival = LocalDate.now().plusDays(3);
+        UpsertBookingRequest request = new UpsertBookingRequest(arrival, arrival, List.of(1L));
+
+        assertThrows(BookingPaymentException.class, () -> bookingService.createBooking(request, jwt));
+        verifyNoInteractions(roomRepository, bookingRepository);
     }
 
     private Hotel createHotel() {

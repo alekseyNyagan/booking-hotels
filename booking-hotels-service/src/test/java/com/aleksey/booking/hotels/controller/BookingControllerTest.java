@@ -37,7 +37,9 @@ class BookingControllerTest extends BaseWebMvcTest {
      */
     @Test
     void successfullyCreateNewBookingWithValidData() throws Exception {
-        UpsertBookingRequest request = new UpsertBookingRequest("2023-10-01", "2023-10-10", List.of(1L, 2L));
+        LocalDate arrival = LocalDate.now().plusDays(10);
+        LocalDate departure = LocalDate.now().plusDays(15);
+        UpsertBookingRequest request = new UpsertBookingRequest(arrival, departure, List.of(1L, 2L));
         LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(15);
         BookingResponse response = new BookingResponse(
                 1L,
@@ -72,7 +74,7 @@ class BookingControllerTest extends BaseWebMvcTest {
      */
     @Test
     void attemptToCreateBookingWithMissingArrivalDate() throws Exception {
-        UpsertBookingRequest request = new UpsertBookingRequest(null, "2023-10-10", List.of(1L, 2L));
+        UpsertBookingRequest request = new UpsertBookingRequest(null, LocalDate.now().plusDays(10), List.of(1L, 2L));
 
         mockMvc.perform(post("/api/booking")
                         .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER")))
@@ -90,7 +92,10 @@ class BookingControllerTest extends BaseWebMvcTest {
      */
     @Test
     void attemptToCreateBookingWithoutAuthenticationShouldReturn401() throws Exception {
-        UpsertBookingRequest request = new UpsertBookingRequest("2023-10-01", "2023-10-10", List.of(1L, 2L));
+        UpsertBookingRequest request = new UpsertBookingRequest(
+                LocalDate.now().plusDays(10),
+                LocalDate.now().plusDays(15),
+                List.of(1L, 2L));
 
         mockMvc.perform(post("/api/booking")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -321,5 +326,34 @@ class BookingControllerTest extends BaseWebMvcTest {
     void attemptToCancelBookingWithoutAuthenticationShouldReturn401() throws Exception {
         mockMvc.perform(post("/api/booking/1/cancel"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void attemptToCreateBookingWithArrivalDateInPastShouldReturn400() throws Exception {
+        UpsertBookingRequest request = new UpsertBookingRequest(
+                LocalDate.now().minusDays(1),
+                LocalDate.now().plusDays(5),
+                List.of(1L, 2L)
+        );
+
+        mockMvc.perform(post("/api/booking")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorMessage").value("Дата прибытия не может быть в прошлом!"));
+    }
+
+    @Test
+    void attemptToCreateBookingWhenDepartureIsNotAfterArrivalShouldReturn400() throws Exception {
+        LocalDate sameDate = LocalDate.now().plusDays(5);
+        UpsertBookingRequest request = new UpsertBookingRequest(sameDate, sameDate, List.of(1L, 2L));
+
+        mockMvc.perform(post("/api/booking")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorMessage").value("Дата отбытия должна быть позже даты прибытия!"));
     }
 }

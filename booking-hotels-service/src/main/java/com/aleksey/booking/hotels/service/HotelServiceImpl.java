@@ -34,13 +34,14 @@ public class HotelServiceImpl implements HotelService {
     private final HotelMapper hotelMapper;
 
     @Cacheable(value = "hotels", key = "#id")
-    @CacheEvict(value = "hotel_lists", allEntries = true)
     @Override
     public HotelResponse findById(Long id) {
         return hotelMapper.toDto(hotelRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException(HOTEL_NOT_FOUND_MSG)));
     }
 
+    @CachePut(value = "hotels", key = "#result.id")
+    @CacheEvict(value = "hotel_lists", allEntries = true)
     @Override
     public HotelResponse createHotel(UpsertHotelRequest upsertHotelRequest) {
         Hotel hotel = hotelMapper.toEntity(upsertHotelRequest);
@@ -72,6 +73,10 @@ public class HotelServiceImpl implements HotelService {
         return hotelMapper.hotelListToHotelListResponse(hotelRepository.findAll());
     }
 
+    @Caching(evict = {
+            @CacheEvict(value = "hotels", key = "#rateRequest.hotelId"),
+            @CacheEvict(value = "hotel_lists", allEntries = true)
+    })
     @Override
     public void rateHotel(RateRequest rateRequest) {
         Hotel hotel = hotelRepository.findById(rateRequest.hotelId())
