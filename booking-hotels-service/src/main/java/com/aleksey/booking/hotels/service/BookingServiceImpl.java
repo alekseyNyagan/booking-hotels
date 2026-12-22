@@ -17,7 +17,6 @@ import com.aleksey.booking.hotels.repository.OutboxEventRepository;
 import com.aleksey.booking.hotels.repository.RoomRepository;
 import com.aleksey.booking.hotels.repository.projection.BookingProjection;
 import com.aleksey.booking.hotels.repository.projection.RoomProjection;
-import com.aleksey.booking.hotels.utils.DateConverter;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -67,8 +66,16 @@ public class BookingServiceImpl implements BookingService {
 
     @Override
     public BookingResponse createBooking(UpsertBookingRequest upsertBookingRequest, Jwt jwt) {
-        LocalDate arrivalDate = DateConverter.fromStringDateToLocalDate(upsertBookingRequest.arrivalDate());
-        LocalDate departureDate = DateConverter.fromStringDateToLocalDate(upsertBookingRequest.departureDate());
+        LocalDate arrivalDate = upsertBookingRequest.arrivalDate();
+        LocalDate departureDate = upsertBookingRequest.departureDate();
+
+        if (arrivalDate.isBefore(LocalDate.now())) {
+            throw new BookingPaymentException("Дата прибытия не может быть в прошлом!");
+        }
+        if (!departureDate.isAfter(arrivalDate)) {
+            throw new BookingPaymentException("Дата отбытия должна быть позже даты прибытия!");
+        }
+
         UUID userId = UUID.fromString(jwt.getSubject());
 
          return transactionTemplate.execute(_ -> {
