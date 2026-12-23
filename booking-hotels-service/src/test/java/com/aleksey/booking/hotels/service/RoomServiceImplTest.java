@@ -21,6 +21,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 
+import java.time.LocalDate;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -214,7 +215,17 @@ class RoomServiceImplTest {
      */
     @Test
     void filterRoomsByVisitorCountAndUnavailableDates() {
-        RoomFilter filter = new RoomFilter(10, 0, null, null, null, null, 2, "2024-11-01", "2024-11-05", 1L);
+        RoomFilter filter = new RoomFilter(
+                10,
+                0,
+                null,
+                null,
+                null,
+                null,
+                2,
+                LocalDate.of(2024, 11,1),
+                LocalDate.of(2024,11,5),
+                1L);
         Room room = new Room(1L, "Room A", "Description A", "101", 100, 2, new HashSet<>(), hotel, null);
         List<Room> rooms = Collections.singletonList(room);
         RoomPaginationResponse expectedResponse = new RoomPaginationResponse(1L, Collections.singletonList(
