@@ -3,7 +3,6 @@ package com.aleksey.booking.hotels.repository;
 import com.aleksey.booking.hotels.api.request.RoomFilter;
 import com.aleksey.booking.hotels.model.Room;
 import com.aleksey.booking.hotels.model.UnavailableDate;
-import com.aleksey.booking.hotels.utils.DateConverter;
 import jakarta.persistence.criteria.*;
 import org.springframework.data.jpa.domain.Specification;
 
@@ -65,19 +64,16 @@ public class RoomSpecification implements Specification<Room> {
     }
 
     public static Specification<Room> byCountOfVisitors(Integer countOfVisitors) {
-        return (root, _, criteriaBuilder) -> criteriaBuilder.equal(root.get("max_count_of_people"), countOfVisitors);
+        return (root, _, criteriaBuilder) -> criteriaBuilder.equal(root.get("maxCountOfPeople"), countOfVisitors);
     }
 
-    public static Specification<Room> byAvailableDates(String arrivalDate, String departureDate) {
+    public static Specification<Room> byAvailableDates(LocalDate arrivalDate, LocalDate departureDate) {
         return (root, query, criteriaBuilder) -> {
-            LocalDate arrivalLocalDate = DateConverter.fromStringDateToLocalDate(arrivalDate);
-            LocalDate departureLocalDate = DateConverter.fromStringDateToLocalDate(departureDate);
-
             Subquery<Long> subquery = query.subquery(Long.class);
             Root<Room> subqueryRoomRoot = subquery.from(Room.class);
             Join<Room, UnavailableDate> unavailableDateJoin = subqueryRoomRoot.join("unavailableDates");
             subquery.select(subqueryRoomRoot.get("id"))
-                    .where(criteriaBuilder.between(unavailableDateJoin.get("date"), arrivalLocalDate, departureLocalDate));
+                    .where(criteriaBuilder.between(unavailableDateJoin.get("date"), arrivalDate, departureDate));
 
             return criteriaBuilder.not(root.get("id").in(subquery));
         };
