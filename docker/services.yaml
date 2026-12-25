@@ -1,27 +1,37 @@
 services:
-  config-server:
-    image: alekseynyagan607/config-server:latest
-    container_name: config-server
-    ports:
-      - "8071:8071"
-    environment:
-      - SPRING_PROFILES_ACTIVE=native
-      - ENCRYPT_KEY=IMSYMMETRIC
-      - SERVER_PORT=8071
-    healthcheck:
-      test: wget --no-verbose --tries=1 --spider http://localhost:8071/actuator/health || exit 1
-      interval: 30s
-      timeout: 5s
-      start_period: 30s
-      retries: 5
-
   postgres:
     image: postgres:18.6
     container_name: postgres
+    ports:
+      - "5432:5432"
     environment:
       POSTGRES_DB: booking_hotels
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
+    volumes:
+      - booking_postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d booking_hotels"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  keycloak-postgres:
+    image: postgres:18.6
+    container_name: keycloak-postgres
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: keycloakdb
+      POSTGRES_USER: keycloakuser
+      POSTGRES_PASSWORD: keycloakpass
+    volumes:
+      - keycloak_postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloakuser -d keycloakdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   keycloak:
     image: alekseynyagan607/keycloak:latest
@@ -45,7 +55,8 @@ services:
       KC_HTTP_MANAGEMENT_PORT: 9000
       KC_HOSTNAME_STRICT: "false"
     depends_on:
-      - keycloak-postgres
+      keycloak-postgres:
+        condition: service_healthy
     volumes:
       - ./realm-export.json:/opt/keycloak/data/import/realm-export.json
     ports:
@@ -53,28 +64,33 @@ services:
     healthcheck:
       test: ["CMD-SHELL",
         "exec 3<>/dev/tcp/127.0.0.1/9000; \
-     echo -e 'GET /health/ready HTTP/1.1\r\nHost: localhost:9000\r\nConnection: close\r\n\r\n' >&3; \
-     cat <&3 | grep -q '\"status\": \"UP\"' && exit 0 || exit 1"]
-      interval: 30s
+         echo -e 'GET /health/ready HTTP/1.1\r\nHost: localhost:9000\r\nConnection: close\r\n\r\n' >&3; \
+         cat <&3 | grep -q '\"status\": \"UP\"' && exit 0 || exit 1"]
+      interval: 15s
       timeout: 5s
       retries: 5
       start_period: 15s
 
-  keycloak-postgres:
-    image: postgres:18.6
-    volumes:
-      - postgres_data:/var/lib/postgresql
-    container_name: keycloak-postgres
-    environment:
-      POSTGRES_DB: keycloakdb
-      POSTGRES_USER: keycloakuser
-      POSTGRES_PASSWORD: keycloakpass
+  redis:
+    image: redis:latest
+    container_name: booking-redis-service
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: redis-cli ping
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   kafka:
     image: apache/kafka:4.3.1
+    container_name: kafka
+    ports:
+      - "9092:9092"
+      - "9094:9094"
     environment:
       KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker, controller
+      KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,PLAINTEXT_HOST://0.0.0.0:9094
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,PLAINTEXT_HOST://kafka:9094
@@ -89,11 +105,33 @@ services:
     volumes:
       - "/var/run/docker.sock:/var/run/docker.sock"
 
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.9.3.48
+    container_name: clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      - CLICKHOUSE_USER=analytics_user
+      - CLICKHOUSE_PASSWORD=analytics_pass
+      - CLICKHOUSE_DB=analytics
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - clickhouse_logs:/var/log/clickhouse-server
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   elasticsearch:
     image: elasticsearch:9.5.3
     container_name: elasticsearch
+    ports:
+      - "9200:9200"
     environment:
-      - ES_JAVA_OPTS=-Xms256m -Xmx256m
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
       - discovery.type=single-node
       - cluster.routing.allocation.disk.watermark.low=600mb
       - cluster.routing.allocation.disk.watermark.high=500mb
@@ -104,12 +142,17 @@ services:
 
   kibana:
     image: kibana:9.5.3
+    container_name: kibana
+    ports:
+      - "5601:5601"
     depends_on:
       - elasticsearch
 
   logstash:
     image: logstash:9.5.3
     container_name: logstash
+    ports:
+      - "5000:5000"
     command: logstash -f /etc/logstash/conf.d/logstash.conf
     volumes:
       - ./config:/etc/logstash/conf.d
@@ -119,6 +162,8 @@ services:
   zipkin:
     image: openzipkin/zipkin
     container_name: zipkin
+    ports:
+      - "9411:9411"
     environment:
       - STORAGE_TYPE=elasticsearch
       - "ES_HOSTS=elasticsearch:9200"
@@ -127,7 +172,9 @@ services:
 
   prometheus:
     image: prom/prometheus:latest
-    restart: "no"
+    container_name: prometheus
+    ports:
+      - "9090:9090"
     command:
       - "--web.enable-lifecycle"
       - "--config.file=/etc/prometheus/prometheus.yml"
@@ -137,26 +184,45 @@ services:
 
   grafana:
     image: grafana/grafana:latest
-    restart: "no"
+    container_name: grafana
+    ports:
+      - "3000:3000"
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
       GF_USERS_ALLOW_SIGN_UP: true
 
-  redis:
-    image: redis:latest
+  pgadmin:
+    image: dpage/pgadmin4:9.18.0
+    container_name: pgadmin
     restart: "no"
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+      - ./pgadmin/servers.json:/pgadmin4/servers.json
+      - ./pgadmin/pgpass:/pgadmin4/pgpass
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@admin.com
+      PGADMIN_DEFAULT_PASSWORD: root
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
     healthcheck:
-      test: redis-cli ping
+      test: wget --no-verbose --tries=1 --spider http://localhost:80/misc/ping || exit -1
       interval: 10s
       timeout: 5s
       start_period: 10s
       retries: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: /bin/sh -c "chmod 600 /pgadmin4/pgpass; /entrypoint.sh;"
 
 volumes:
-  postgres_data:
-    driver: local
-  mongodb_data:
+  pgadmin_data:
+  booking_postgres_data:
+  keycloak_postgres_data:
   esdata1:
-    driver: local
   prometheus_data:
+  clickhouse_data:
+  clickhouse_logs:
