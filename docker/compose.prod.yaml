@@ -1,6 +1,9 @@
 services:
   booking-hotels-service:
     image: alekseynyagan607/booking-hotels-service:latest
+    container_name: booking-hotels-service
+    ports:
+      - "8180:8180"
     environment:
       - SPRING_PROFILES_ACTIVE=default
       - SPRING_CONFIG_IMPORT=configserver:http://config-server:8071
@@ -21,7 +24,7 @@ services:
       - DATA_REDIS_PORT=6379
     depends_on:
       postgres:
-        condition: service_started
+        condition: service_healthy
       kafka:
         condition: service_started
       logstash:
@@ -30,11 +33,16 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    ports:
-      - "8180:8180"
+      eureka-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
 
   user-service:
     image: alekseynyagan607/user-service:latest
+    container_name: user-service
+    ports:
+      - "8073:8073"
     environment:
       - SPRING_PROFILES_ACTIVE=default
       - SPRING_CONFIG_IMPORT=configserver:http://config-server:8071
@@ -54,16 +62,17 @@ services:
       config-server:
         condition: service_healthy
       eureka-server:
-        condition: service_started
-      gateway-server:
-        condition: service_started
+        condition: service_healthy
       logstash:
         condition: service_started
-    ports:
-      - "8073:8073"
+      keycloak:
+        condition: service_healthy
 
   statistic-service:
     image: alekseynyagan607/statistic-service:latest
+    container_name: statistic-service
+    ports:
+      - "8181:8181"
     environment:
       - SPRING_PROFILES_ACTIVE=default
       - SPRING_CONFIG_IMPORT=configserver:http://config-server:8071
@@ -83,18 +92,23 @@ services:
       - KAFKA_PORT=9094
     depends_on:
       clickhouse:
-        condition: service_started
+        condition: service_healthy
       kafka:
         condition: service_started
       logstash:
         condition: service_started
       config-server:
         condition: service_healthy
-    ports:
-      - "8181:8181"
+      eureka-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
 
   payment-service:
     image: alekseynyagan607/payment-service
+    container_name: payment-service
+    ports:
+      - "8085:8085"
     environment:
       - SPRING_PROFILES_ACTIVE=default
       - SPRING_CONFIG_IMPORT=configserver:http://config-server:8071
@@ -108,25 +122,36 @@ services:
       - DATA_REDIS_HOST=redis
       - DATA_REDIS_PORT=6379
     depends_on:
-      booking-hotels-service:
-        condition: service_started
       config-server:
         condition: service_healthy
       eureka-server:
         condition: service_started
-      gateway-server:
-        condition: service_started
       keycloak:
         condition: service_healthy
       zipkin:
+        condition: service_started
+      redis:
         condition: service_healthy
+
   config-server:
-    extends:
-      service: config-server
-      file: services.yaml
+    image: alekseynyagan607/config-server:latest
+    container_name: config-server
+    ports:
+      - "8071:8071"
+    environment:
+      - SPRING_PROFILES_ACTIVE=native
+      - ENCRYPT_KEY=IMSYMMETRIC
+      - SERVER_PORT=8071
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8071 && echo -e \"GET /actuator/health HTTP/1.1\\r\\nHost: localhost:8071\\r\\nConnection: close\\r\\n\\r\\n\" >&3 && grep -q \"UP\" <&3'"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
 
   eureka-server:
     image: alekseynyagan607/eureka-server:latest
+    container_name: eureka-server
     ports:
       - "8070:8070"
     environment:
@@ -136,9 +161,16 @@ services:
     depends_on:
       config-server:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8070 && echo -e \"GET /actuator/health HTTP/1.1\\r\\nHost: localhost:8070\\r\\nConnection: close\\r\\n\\r\\n\" >&3 && grep -q \"UP\" <&3'"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
 
   gateway-server:
     image: alekseynyagan607/gateway-server:latest
+    container_name: gateway-server
     ports:
       - "8072:8072"
     environment:
@@ -156,6 +188,8 @@ services:
     depends_on:
       config-server:
         condition: service_healthy
+      eureka-server:
+        condition: service_healthy
       logstash:
         condition: service_started
       keycloak:
@@ -165,123 +199,71 @@ services:
     extends:
       service: postgres
       file: services.yaml
-    ports:
-      - "5432:5432"
 
   keycloak-postgres:
     extends:
       service: keycloak-postgres
       file: services.yaml
-    ports:
-      - "5433:5432"
 
   keycloak:
     extends:
       service: keycloak
       file: services.yaml
-    ports:
-      - "8080:8080"
+    depends_on:
+      keycloak-postgres:
+        condition: service_healthy
 
   kafka:
     extends:
       service: kafka
       file: services.yaml
-    ports:
-      - "9092:9092"
-      - "9094:9094"
 
   elasticsearch:
     extends:
       service: elasticsearch
       file: services.yaml
-    ports:
-      - "9200:9200"
 
   kibana:
     extends:
       service: kibana
       file: services.yaml
-    ports:
-      - "5601:5601"
 
   logstash:
     extends:
       service: logstash
       file: services.yaml
-    ports:
-      - "5000:5000"
 
   zipkin:
     extends:
       service: zipkin
       file: services.yaml
-    ports:
-      - "9411:9411"
+    depends_on:
+      - elasticsearch
 
   prometheus:
     extends:
       service: prometheus
       file: services.yaml
-    ports:
-      - "9090:9090"
 
   grafana:
     extends:
       service: grafana
       file: services.yaml
-    ports:
-      - "3000:3000"
-
-  pgadmin:
-    image: dpage/pgadmin4:9.18.0
-    restart: "no"
-    ports:
-      - "5050:80"
-    volumes:
-      - pgadmin_data:/var/lib/pgadmin
-      - ./docker/pgadmin/servers.json:/pgadmin4/servers.json
-      - ./docker/pgadmin/pgpass:/pgadmin4/pgpass
-    environment:
-      PGADMIN_DEFAULT_EMAIL: admin@admin.com
-      PGADMIN_DEFAULT_PASSWORD: root
-      PGADMIN_CONFIG_SERVER_MODE: "False"
-      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
-    healthcheck:
-      test: wget --no-verbose --tries=1 --spider http://localhost:80/misc/ping || exit -1
-      interval: 10s
-      timeout: 5s
-      start_period: 10s
-      retries: 5
-    depends_on:
-      - postgres
-    entrypoint: /bin/sh -c "chmod 600 /pgadmin4/pgpass; /entrypoint.sh;"
 
   clickhouse:
-    image: clickhouse/clickhouse-server:25.9.3.48
-    container_name: clickhouse
-    restart: unless-stopped
-    ports:
-      - "8123:8123"
-      - "9000:9000"
-    environment:
-      - CLICKHOUSE_USER=analytics_user
-      - CLICKHOUSE_PASSWORD=analytics_pass
-      - CLICKHOUSE_DB=analytics
-    volumes:
-      - clickhouse_data:/var/lib/clickhouse
-      - clickhouse_logs:/var/log/clickhouse-server
+    extends:
+      service: clickhouse
+      file: services.yaml
 
   redis:
+    container_name: booking-redis
     extends:
       service: redis
       file: services.yaml
-    ports:
-      - "6379:6379"
 
 volumes:
-  pgadmin_data:
-  postgres_data:
-  mongodb_data:
+  booking_postgres_data:
+  keycloak_postgres_data:
   esdata1:
   prometheus_data:
   clickhouse_data:
