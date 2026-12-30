@@ -12,10 +12,7 @@ dependencies {
     implementation(libs.keycloak.admin.client)
     implementation("org.springframework.cloud:spring-cloud-starter-netflix-eureka-client")
     implementation("org.springframework.boot:spring-boot-starter-oauth2-resource-server")
-    implementation("org.springframework.boot:spring-boot-starter-micrometer-metrics")
-    implementation("org.springframework.boot:spring-boot-starter-zipkin")
-    implementation(libs.logstash.logback.encoder)
-    implementation("io.micrometer:micrometer-registry-prometheus")
+    implementation(project(":common-observability"))
 
     compileOnly("org.projectlombok:lombok")
     annotationProcessor("org.projectlombok:lombok")

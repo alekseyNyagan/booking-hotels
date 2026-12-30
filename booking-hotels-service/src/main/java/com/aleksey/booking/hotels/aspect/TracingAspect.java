@@ -1,7 +1,7 @@
 package com.aleksey.booking.hotels.aspect;
 
-import brave.ScopedSpan;
-import brave.Tracer;
+import io.micrometer.tracing.ScopedSpan;
+import io.micrometer.tracing.Tracer;
 import lombok.RequiredArgsConstructor;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
@@ -18,10 +18,16 @@ public class TracingAspect {
     @Around("execution(* com.aleksey.booking.hotels.service.BookingServiceImpl.createBooking(..))")
     public Object traceCreateBooking(ProceedingJoinPoint joinPoint) throws Throwable {
         ScopedSpan span = tracer.startScopedSpan("createBooking");
-        Object proceed = joinPoint.proceed();
-        span.tag("peer.service", "createBooking");
-        span.annotate("Client received");
-        span.finish();
-        return proceed;
+        try {
+            span.tag("peer.service", "createBooking");
+            Object proceed = joinPoint.proceed();
+            span.event("Client received");
+            return proceed;
+        } catch (Throwable throwable) {
+            span.error(throwable);
+            throw throwable;
+        } finally {
+            span.end();
+        }
     }
 }

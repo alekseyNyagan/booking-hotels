@@ -1,13 +1,5 @@
 server:
   port: ${SERVER_PORT:8072}
-eureka:
-  instance:
-    preferIpAddress: true
-  client:
-    registerWithEureka: true
-    fetchRegistry: true
-    serviceUrl:
-      defaultZone: http://${EUREKA_HOST:localhost}:${EUREKA_PORT:8070}/eureka/
 spring:
   security:
     oauth2:
@@ -59,16 +51,3 @@ spring:
               filters:
                 - RewritePath=/statistic/(?<path>.*), /$\{path}
                 - RemoveRequestHeader=Cookie, Set-Cookie
-logging:
-  level:
-    com.netflix: WARN
-    org.springframework.web: WARN
-  pattern:
-    level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"
-management:
-  tracing:
-    sampling:
-      probability: 1.0
-  zipkin:
-    tracing:
-      endpoint: http://${ZIPKIN_HOST:zipkin}:${ZIPKIN_PORT:9411}/api/v2/spans

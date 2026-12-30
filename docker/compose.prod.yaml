@@ -16,8 +16,8 @@ services:
       - POSTGRES_PASSWORD=postgres
       - KEYCLOAK_HOST=keycloak
       - KEYCLOAK_PORT=8080
-      - ZIPKIN_HOST=zipkin
-      - ZIPKIN_PORT=9411
+      - OTEL_COLLECTOR_HOST=otel-collector
+      - OTEL_COLLECTOR_PORT=4318
       - KAFKA_BROKERS=kafka
       - KAFKA_PORT=9094
       - DATA_REDIS_HOST=redis
@@ -49,8 +49,8 @@ services:
       - EUREKA_HOST=eureka-server
       - EUREKA_PORT=8070
       - SERVER_PORT=8073
-      - ZIPKIN_HOST=zipkin
-      - ZIPKIN_PORT=9411
+      - OTEL_COLLECTOR_HOST=otel-collector
+      - OTEL_COLLECTOR_PORT=4318
       - KEYCLOAK_HOST=keycloak
       - KEYCLOAK_PORT=8080
       - KEYCLOAK_REALM=booking-hotels-realm
@@ -79,8 +79,8 @@ services:
       - EUREKA_HOST=eureka-server
       - EUREKA_PORT=8070
       - SERVER_PORT=8181
-      - ZIPKIN_HOST=zipkin
-      - ZIPKIN_PORT=9411
+      - OTEL_COLLECTOR_HOST=otel-collector
+      - OTEL_COLLECTOR_PORT=4318
       - KEYCLOAK_HOST=keycloak
       - KEYCLOAK_PORT=8080
       - CLICKHOUSE_HOST=clickhouse
@@ -115,8 +115,8 @@ services:
       - EUREKA_HOST=eureka-server
       - EUREKA_PORT=8070
       - SERVER_PORT=8085
-      - ZIPKIN_HOST=zipkin
-      - ZIPKIN_PORT=9411
+      - OTEL_COLLECTOR_HOST=otel-collector
+      - OTEL_COLLECTOR_PORT=4318
       - KEYCLOAK_HOST=keycloak
       - KEYCLOAK_PORT=8080
       - DATA_REDIS_HOST=redis
@@ -128,7 +128,7 @@ services:
         condition: service_started
       keycloak:
         condition: service_healthy
-      zipkin:
+      otel-collector:
         condition: service_started
       redis:
         condition: service_healthy
@@ -158,6 +158,8 @@ services:
       - SPRING_PROFILES_ACTIVE=default
       - SPRING_CONFIG_IMPORT=configserver:http://config-server:8071
       - SERVER_PORT=8070
+      - OTEL_COLLECTOR_HOST=otel-collector
+      - OTEL_COLLECTOR_PORT=4318
     depends_on:
       config-server:
         condition: service_healthy
@@ -181,8 +183,8 @@ services:
       - KEYCLOAK_PORT=8080
       - KEYCLOAK_CLIENT_ID=booking-hotels
       - KEYCLOAK_CLIENT_SECRET=4aQS25UnlMEmQbpsIdR1GKzWl60BH4Bs
-      - ZIPKIN_HOST=zipkin
-      - ZIPKIN_PORT=9411
+      - OTEL_COLLECTOR_HOST=otel-collector
+      - OTEL_COLLECTOR_PORT=4318
       - EUREKA_HOST=eureka-server
       - EUREKA_PORT=8070
     depends_on:
@@ -228,10 +230,13 @@ services:
       service: kibana
       file: services.yaml
 
-  logstash:
+  otel-collector:
     extends:
-      service: logstash
+      service: otel-collector
       file: services.yaml
+    depends_on:
+      - elasticsearch
+      - zipkin
 
   zipkin:
     extends:

@@ -1,6 +1,5 @@
 package com.aleksey.booking.hotels.service;
 
-import brave.Tracer;
 import com.aleksey.booking.hotels.api.request.UpsertBookingRequest;
 import com.aleksey.booking.hotels.api.response.BookingPaginationResponse;
 import com.aleksey.booking.hotels.api.response.BookingResponse;
@@ -17,6 +16,7 @@ import com.aleksey.booking.hotels.repository.OutboxEventRepository;
 import com.aleksey.booking.hotels.repository.RoomRepository;
 import com.aleksey.booking.hotels.repository.projection.BookingProjection;
 import com.aleksey.booking.hotels.repository.projection.RoomProjection;
+import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

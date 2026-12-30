@@ -148,16 +148,19 @@ services:
     depends_on:
       - elasticsearch
 
-  logstash:
-    image: logstash:9.5.3
-    container_name: logstash
-    ports:
-      - "5000:5000"
-    command: logstash -f /etc/logstash/conf.d/logstash.conf
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: otel-collector
+    command: [ "--config=/etc/otel-collector-config.yaml" ]
     volumes:
-      - ./config:/etc/logstash/conf.d
+      - ./config/otel-collector-config.yaml:/etc/otel-collector-config.yaml
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8889:8889"
     depends_on:
       - elasticsearch
+      - zipkin
 
   zipkin:
     image: openzipkin/zipkin
